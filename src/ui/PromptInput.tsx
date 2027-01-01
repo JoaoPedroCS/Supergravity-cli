@@ -285,7 +285,7 @@ export const PromptInput = React.memo(function PromptInput({
       preserveHistoryNav = false,
       persist = true,
       undoKind: UndoEditKind | "none" = "separate",
-      preserveDismissed = false,
+      preserveLiteral = false,
     ): void => {
       const prev = stateRef.current;
       if (!preserveDesiredCol) {
@@ -298,8 +298,9 @@ export const PromptInput = React.memo(function PromptInput({
       if (changed) {
         next = {
           ...next,
-          dropdownDismissed: preserveDismissed ? next.dropdownDismissed : false,
+          dropdownDismissed: false,
           suggestionNavigated: false,
+          literalInput: preserveLiteral ? next.literalInput : false,
         };
       }
       if (undoKind !== "none" && !shellIsActiveRef.current()) {
@@ -325,8 +326,9 @@ export const PromptInput = React.memo(function PromptInput({
       preserveDesiredCol = false,
       preserveHistoryNav = false,
       undoKind: UndoEditKind | "none" = "separate",
+      preserveLiteral = false,
     ): void => {
-      commitStateInternal(next, preserveDesiredCol, preserveHistoryNav, true, undoKind);
+      commitStateInternal(next, preserveDesiredCol, preserveHistoryNav, true, undoKind, preserveLiteral);
     },
     [commitStateInternal],
   );
@@ -338,8 +340,8 @@ export const PromptInput = React.memo(function PromptInput({
   );
   const paste = usePromptPaste({
     stateRef,
-    commitState: (next, preserveDismissed) =>
-      commitStateInternal(next, false, false, true, "separate", preserveDismissed),
+    commitState: (next, preserveLiteral) =>
+      commitStateInternal(next, false, false, true, "separate", preserveLiteral),
     imagesSupported,
     onAttachError,
     readClipboardContent,
@@ -366,6 +368,7 @@ export const PromptInput = React.memo(function PromptInput({
         false,
         persist,
         undoKind,
+        next.literalInput,
       );
     },
     [commitStateInternal, paste.invalidate],
@@ -759,13 +762,15 @@ export const PromptInput = React.memo(function PromptInput({
           const applied = applyUndo(undoStackRef.current, snapshotFromState(stateRef.current));
           if (!applied) return;
           undoStackRef.current = applied.stack;
-          commitStateInternal(restoreDraftSnapshot(applied.snapshot), false, false, true, "none");
+          const restored = restoreDraftSnapshot(applied.snapshot);
+          commitStateInternal(restored, false, false, true, "none", restored.literalInput);
         },
         redo: () => {
           const applied = applyRedo(undoStackRef.current, snapshotFromState(stateRef.current));
           if (!applied) return;
           undoStackRef.current = applied.stack;
-          commitStateInternal(restoreDraftSnapshot(applied.snapshot), false, false, true, "none");
+          const restored = restoreDraftSnapshot(applied.snapshot);
+          commitStateInternal(restored, false, false, true, "none", restored.literalInput);
         },
         openHistorySearch: () =>
           historySearch.open({

@@ -18,7 +18,7 @@ import { stripTerminalControls } from "../util/terminal-text.js";
 
 interface PromptPasteOptions {
   stateRef: RefObject<InputState>;
-  commitState: (next: InputState, preserveDismissed?: boolean) => void;
+  commitState: (next: InputState, preserveLiteral?: boolean) => void;
   imagesSupported: boolean;
   onAttachError?: (message: string) => void;
   readClipboardContent?: () => Promise<ClipboardContent>;
@@ -74,7 +74,7 @@ export function usePromptPaste({
     }
     const suppress = options?.suppressDropdown === true;
     const commitPasted = (next: InputState): void => {
-      commitState(suppress ? { ...next, dropdownDismissed: true } : next, suppress);
+      commitState(suppress ? { ...next, literalInput: true } : next, suppress);
     };
     if (!isCandidateImagePath(text)) {
       commitPasted(insertPasted(stateRef.current, text));

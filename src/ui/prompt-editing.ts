@@ -17,6 +17,7 @@ export interface DraftSnapshot {
   cursor: number;
   images: readonly ImageAttachment[];
   pastes: readonly PasteAttachment[];
+  literalInput?: boolean;
   ephemeral?: boolean;
 }
 
@@ -32,6 +33,7 @@ export interface InputState {
   selectionAnchor: number | null;
   suggestionIndex: number;
   dropdownDismissed: boolean;
+  literalInput: boolean;
   suggestionNavigated: boolean;
   images: readonly ImageAttachment[];
   pastes: readonly PasteAttachment[];
@@ -50,6 +52,7 @@ export const EMPTY_STATE: InputState = {
   selectionAnchor: null,
   suggestionIndex: 0,
   dropdownDismissed: false,
+  literalInput: false,
   suggestionNavigated: false,
   images: [],
   pastes: [],
@@ -63,12 +66,15 @@ export function hasDraftContent(draft: Pick<DraftSnapshot, "value" | "images"> |
   return Boolean(draft && (draft.value.trim().length > 0 || draft.images.length > 0));
 }
 
-export function snapshotFromState(state: Pick<InputState, "value" | "cursor" | "images" | "pastes">): DraftSnapshot {
+export function snapshotFromState(
+  state: Pick<InputState, "value" | "cursor" | "images" | "pastes"> & { literalInput?: boolean },
+): DraftSnapshot {
   return {
     value: state.value,
     cursor: clampCursor(state.value, state.cursor),
     images: state.images,
     pastes: state.pastes,
+    ...(state.literalInput ? { literalInput: true } : {}),
   };
 }
 
@@ -82,6 +88,7 @@ export function restoreDraftSnapshot(snapshot: DraftSnapshot | null | undefined)
     cursor: clampCursor(snapshot.value, snapshot.cursor),
     images: snapshot.images,
     pastes: snapshot.pastes,
+    literalInput: snapshot.literalInput === true,
   };
 }
 

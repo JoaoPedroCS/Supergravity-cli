@@ -3154,4 +3154,68 @@ describe("PromptInput $ skills picker and placeholder hints", () => {
     await sessionless.press("$");
     expect(sessionless.frame()).not.toContain("No skills");
   });
+
+  it("preserves pasted literal-input intent across session switches, Alt+S stash restore, and undo without keeping transient Esc dismissal", async () => {
+    const skills: AvailableCommand[] = [{ name: "deslop", description: "Clean up code" }];
+    const slots = new Map<string, ReturnType<NonNullable<PromptInputProps["draftBinding"]>["read"]>>();
+    let activeSlot = "s1";
+    const draftBinding: NonNullable<PromptInputProps["draftBinding"]> = {
+      slotKey: () => activeSlot,
+      read: () => slots.get(activeSlot) ?? null,
+      write: (next) => {
+        if (next) slots.set(activeSlot, next);
+        else slots.delete(activeSlot);
+      },
+    };
+    const props = defaultProps({
+      availableCommands: skills,
+      draftBinding,
+      sessionKey: "s1",
+    });
+    const h = await renderInput(props, <PromptInput {...props} />);
+    const switchTo = async (key: string) => {
+      activeSlot = key;
+      await act(async () => {
+        h.instance.rerender(<PromptInput {...props} sessionKey={key} />);
+      });
+    };
+
+    // Session switch preserves pasted literal-input intent
+    await h.press(paste("$deslop"));
+    expect(h.frame()).not.toContain("Clean up code");
+    await switchTo("s2");
+    expect(h.frame()).not.toContain("$deslop");
+    await switchTo("s1");
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits()).toEqual([["$deslop"]]);
+
+    // Alt+S stash and restore preserves pasted literal-input intent
+    await h.press(paste("$deslop"), "\u001bs");
+    expect(h.frame()).not.toContain("$deslop");
+    await h.press("\u001bs");
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits()).toEqual([["$deslop"], ["$deslop"]]);
+
+    // Undo back to pasted state preserves literal-input intent
+    await h.press(paste("$deslop"), "x", "\x1f");
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits()).toEqual([["$deslop"], ["$deslop"], ["$deslop"]]);
+
+    // Transient Esc dismissal on typed $deslop is NOT preserved across session switch
+    await h.press("$deslop");
+    expect(h.frame()).toContain("Clean up code");
+    await pressEsc(h.instance.stdin);
+    expect(h.frame()).not.toContain("Clean up code");
+    await switchTo("s2");
+    await switchTo("s1");
+    expect(h.frame()).toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["/deslop"]);
+  });
 });

@@ -273,6 +273,7 @@ export interface PromptKeyDispatchDeps {
     preserveDesiredCol?: boolean,
     preserveHistoryNav?: boolean,
     undoKind?: UndoEditKind | "none",
+    preserveLiteral?: boolean,
   ) => void;
   undo: () => void;
   redo: () => void;
@@ -405,7 +406,7 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
         const step = stepHistory(current, direction, deps.historyNavRef.current, entries);
         if (step) {
           deps.historyNavRef.current = step.nav;
-          deps.commitState(step.state, false, true);
+          deps.commitState(step.state, false, true, "separate", step.state.literalInput);
         }
       }
       return;
@@ -449,12 +450,14 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       }
       if (empty && stashed !== null) {
         deps.stashRef.current = null;
-        deps.commitState(restoreDraftSnapshot(stashed), false, false, "separate");
+        const restored = restoreDraftSnapshot(stashed);
+        deps.commitState(restored, false, false, "separate", restored.literalInput);
         return;
       }
       const nextStash = snapshotFromState(current);
       deps.stashRef.current = nextStash;
-      deps.commitState(stashed !== null ? restoreDraftSnapshot(stashed) : EMPTY_STATE, false, false, "separate");
+      const restored = stashed !== null ? restoreDraftSnapshot(stashed) : EMPTY_STATE;
+      deps.commitState(restored, false, false, "separate", restored.literalInput);
       return;
     }
     case "focus_queue":

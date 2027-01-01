@@ -235,8 +235,12 @@ export function usePromptDropdown({
     [suggestions.length, skillQuery, state.value, state.cursor, slashFilter],
   );
 
+  const isDropdownSuppressed = (current: Pick<InputState, "dropdownDismissed" | "literalInput">): boolean =>
+    current.dropdownDismissed || current.literalInput;
+  const stateSuppressed = isDropdownSuppressed(state);
+
   const dirSuggestKey =
-    !state.dropdownDismissed && rawSlashArg?.kind === "add-dir" && workspaceRoot !== undefined
+    !stateSuppressed && rawSlashArg?.kind === "add-dir" && workspaceRoot !== undefined
       ? `${sessionKey ?? ""}\0${workspaceRoot}\0${rawSlashArg.dirRawQuery ?? ""}`
       : null;
 
@@ -270,7 +274,7 @@ export function usePromptDropdown({
 
   const resolveSlashArg = useCallback(
     (current: InputState, dirState: { key: string; dirs: string[] } | null): ActiveSlashArg | null => {
-      if (current.dropdownDismissed) return null;
+      if (current.dropdownDismissed || current.literalInput) return null;
       const base = getActiveSlashArg(current.value, current.cursor, slashFilter);
       if (!base) return null;
       if (base.kind === "static") return base;
@@ -314,7 +318,7 @@ export function usePromptDropdown({
     ],
   );
 
-  const parsedMention = mentionState && !state.dropdownDismissed ? parseMentionRange(mentionState.mention.query) : null;
+  const parsedMention = mentionState && !stateSuppressed ? parseMentionRange(mentionState.mention.query) : null;
   const literalQuery = parsedMention?.literalQuery ?? "";
   const pathQuery = parsedMention?.pathQuery ?? "";
   const hasRangeSyntax =
@@ -361,7 +365,7 @@ export function usePromptDropdown({
   }, [probeKey, probeRoot, literalQuery, pathQuery, probeWantsPath, hasRangeSyntax, probeWorkspacePath]);
 
   useEffect(() => {
-    if (!mentionState || state.dropdownDismissed || workspaceRoot === undefined) {
+    if (!mentionState || stateSuppressed || workspaceRoot === undefined) {
       return;
     }
     const current = indexRef.current;
@@ -401,10 +405,10 @@ export function usePromptDropdown({
           failed: query,
         }),
     );
-  }, [mentionState, state.dropdownDismissed, workspaceRoot, listWorkspaceEntries]);
+  }, [mentionState, stateSuppressed, workspaceRoot, listWorkspaceEntries]);
 
   useEffect(() => {
-    if (!mentionState || state.dropdownDismissed || workspaceRoot === undefined) {
+    if (!mentionState || stateSuppressed || workspaceRoot === undefined) {
       return;
     }
     const root = workspaceRoot;
@@ -456,15 +460,15 @@ export function usePromptDropdown({
       },
       () => settle(new Set()),
     );
-  }, [mentionState, state.dropdownDismissed, workspaceRoot, readWorkingTreeStatus]);
+  }, [mentionState, stateSuppressed, workspaceRoot, readWorkingTreeStatus]);
 
   const getCurrentSuggestions = (current: InputState): SlashSuggestion[] =>
-    current.dropdownDismissed ? [] : getSlashSuggestions(current.value, availableCommands, slashFilter);
+    isDropdownSuppressed(current) ? [] : getSlashSuggestions(current.value, availableCommands, slashFilter);
   const getCurrentSkillSuggestions = (
     current: InputState,
     currentSuggestions: readonly SlashSuggestion[],
   ): { query: string; matches: SlashSuggestion[] } | null => {
-    if (current.dropdownDismissed || slashFilter !== undefined || currentSuggestions.length > 0) {
+    if (isDropdownSuppressed(current) || slashFilter !== undefined || currentSuggestions.length > 0) {
       return null;
     }
     const q = parseLeadingSkillQuery(current.value);
@@ -483,7 +487,7 @@ export function usePromptDropdown({
     currentSkills: { query: string; matches: SlashSuggestion[] } | null,
     currentSlashArg: ActiveSlashArg | null,
   ): ActiveMentionMatches | null =>
-    current.dropdownDismissed || currentSuggestions.length > 0 || currentSkills !== null || currentSlashArg !== null
+    isDropdownSuppressed(current) || currentSuggestions.length > 0 || currentSkills !== null || currentSlashArg !== null
       ? null
       : getActiveMention(current.value, current.cursor, workspaceRoot, (q) =>
           matchesFor(indexRef.current, q, dirtyFor(dirtyStateRef.current)),
@@ -697,16 +701,16 @@ export function usePromptDropdown({
     return true;
   };
 
-  const activeSuggestions = state.dropdownDismissed ? [] : suggestions;
-  const activeSkills = state.dropdownDismissed || activeSuggestions.length > 0 ? [] : skillSuggestions;
+  const activeSuggestions = stateSuppressed ? [] : suggestions;
+  const activeSkills = stateSuppressed || activeSuggestions.length > 0 ? [] : skillSuggestions;
   const activeSlashArgs =
-    state.dropdownDismissed || activeSuggestions.length > 0 || skillQuery !== null ? [] : (slashArg?.candidates ?? []);
+    stateSuppressed || activeSuggestions.length > 0 || skillQuery !== null ? [] : (slashArg?.candidates ?? []);
   const activeMentions =
-    state.dropdownDismissed || activeSuggestions.length > 0 || skillQuery !== null || activeSlashArgs.length > 0
+    stateSuppressed || activeSuggestions.length > 0 || skillQuery !== null || activeSlashArgs.length > 0
       ? []
       : (mentionState?.matches ?? []);
   const activeRange =
-    state.dropdownDismissed || activeSuggestions.length > 0 || skillQuery !== null || activeSlashArgs.length > 0
+    stateSuppressed || activeSuggestions.length > 0 || skillQuery !== null || activeSlashArgs.length > 0
       ? undefined
       : mentionState?.range;
   const activeCount =
@@ -718,11 +722,11 @@ export function usePromptDropdown({
           ? activeSlashArgs.length
           : activeMentions.length;
   const emptySkillQuery =
-    !state.dropdownDismissed && activeSuggestions.length === 0 && skillQuery !== null && activeSkills.length === 0
+    !stateSuppressed && activeSuggestions.length === 0 && skillQuery !== null && activeSkills.length === 0
       ? skillQuery
       : null;
   const emptyMention =
-    !state.dropdownDismissed &&
+    !stateSuppressed &&
     activeSuggestions.length === 0 &&
     emptySkillQuery === null &&
     activeSlashArgs.length === 0 &&
@@ -773,7 +777,7 @@ export function usePromptDropdown({
   const highlightedLineCount =
     lineCountKey !== null && lineCountState?.key === lineCountKey ? lineCountState.count : undefined;
   const highlightQuery =
-    mentionState && !state.dropdownDismissed && activeSuggestions.length === 0 && activeSlashArgs.length === 0
+    mentionState && !stateSuppressed && activeSuggestions.length === 0 && activeSlashArgs.length === 0
       ? normalizeMentionQuery(activeRange !== undefined || parsedMention?.partialRange ? pathQuery : literalQuery)
       : "";
   const items = useMemo<DropdownItem[]>(() => {
