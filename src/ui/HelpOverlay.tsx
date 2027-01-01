@@ -150,8 +150,10 @@ export function HelpOverlay({
       return;
     }
     if (key.return) {
-      if (filteredItems.length > 0) {
-        const chosen = filteredItems[nav.currentIndex()];
+      const liveQuery = queryInput.readValue();
+      const liveItems = liveQuery === query ? filteredItems : filterHelpItems(items, liveQuery);
+      if (liveItems.length > 0) {
+        const chosen = liveItems[Math.min(nav.currentIndex(), liveItems.length - 1)];
         if (chosen?.command && onSelectItem) {
           consumedRef.current = true;
           onSelectItem(chosen);

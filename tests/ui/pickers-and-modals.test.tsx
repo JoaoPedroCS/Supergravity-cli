@@ -3799,6 +3799,18 @@ describe("help overlay", () => {
     });
     await pressEsc(tty.stdin);
     await waitForFrame(tty.getLastFrame, (f) => !f.includes("Search: /compact"));
+    await act(async () => {
+      tty.stdin.write("/new");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("/new —"));
+    await act(async () => {
+      tty.stdin.write("\u001b[120u\u001b[13u");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Search: /newx") && f.includes("No matches"));
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
+
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Search: /newx"));
     await pressEsc(tty.stdin);
     expect(onClose).toHaveBeenCalledTimes(1);
     await tty.unmount();
