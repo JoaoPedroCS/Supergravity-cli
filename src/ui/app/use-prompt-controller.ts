@@ -73,7 +73,7 @@ export interface PromptControllerOptions {
   updateConfig: (patch: LocalConfigPatch) => void;
   showStatusNotice: (message: string) => void;
   handleOpenSwitcher: () => void;
-  onFocusQueue: () => void;
+  onFocusQueue: () => boolean;
   onBlurQueue: () => void;
   onRemovePersistedSession: (sessionId: SessionId) => void;
 }

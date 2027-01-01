@@ -10,6 +10,7 @@ import { cellWidth, useTerminalSize } from "./text-layout.js";
 import { shortcutHints } from "./shortcuts.js";
 
 const MAX_VISIBLE_QUEUED = 3;
+export const MIN_FOCUSED_QUEUE_ROWS = 2;
 
 export function queuedPromptRows(count: number, options?: { focused?: boolean }): number {
   if (count <= 0) return 0;
@@ -93,6 +94,8 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
   readLiveQueueRef.current = readLiveQueue;
   const readCanHandleRef = useRef(readCanHandleInput);
   readCanHandleRef.current = readCanHandleInput;
+  const maxRowsRef = useRef(maxRows);
+  maxRowsRef.current = maxRows;
   const promptsRef = useRef(prompts);
   promptsRef.current = prompts;
 
@@ -161,6 +164,9 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
   useEffect(() => {
     if (!stdin) return undefined;
     const onData = (raw: Buffer | string) => {
+      if (maxRowsRef.current < MIN_FOCUSED_QUEUE_ROWS) {
+        return;
+      }
       if (readCanHandleRef.current ? !readCanHandleRef.current() : !focused) {
         return;
       }
@@ -175,10 +181,13 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
     };
   }, [stdin, focused]);
 
-  usePaste(() => {}, { isActive: focused });
+  usePaste(() => {}, { isActive: focused && maxRows >= MIN_FOCUSED_QUEUE_ROWS });
 
   useInput(
     (input, key) => {
+      if (maxRowsRef.current < MIN_FOCUSED_QUEUE_ROWS) {
+        return;
+      }
       if (readCanHandleRef.current ? !readCanHandleRef.current() : !focused) {
         return;
       }

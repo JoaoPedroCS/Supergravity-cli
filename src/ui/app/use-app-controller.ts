@@ -16,6 +16,7 @@ import type { PromptChordController, PromptInputHandle } from "../PromptInput.js
 import { hasDraftContent } from "../prompt-editing.js";
 import type { SessionSwitchRequest } from "../prompt-key-router.js";
 import { buildPermissionDetailLines } from "../permission-details.js";
+import { MIN_FOCUSED_QUEUE_ROWS } from "../QueuedPrompts.js";
 import { useTerminalSize } from "../text-layout.js";
 import {
   mapStatusToMascot,
@@ -90,6 +91,7 @@ export function useAppController(props: AppProps) {
   const promptBoxRef = useRef<DOMElement>(null);
   const searchConsumedKeyRef = useRef(false);
   const tooSmallRef = useRef(false);
+  const queueRowsRef = useRef(0);
 
   const transcriptViewRef = useRef<TranscriptViewState>({
     columns: 80,
@@ -210,6 +212,7 @@ export function useAppController(props: AppProps) {
       hasActiveBackgroundTasks: sessionHasActiveBackgroundTasks(liveSession),
       hasRunningLocalCommand: localCommandsRef.current.isRunning(liveSessionId),
       activeQueueLength: liveSessionId !== null ? readQueueRef.current(liveSessionId).length : 0,
+      queueVisible: queueRowsRef.current >= MIN_FOCUSED_QUEUE_ROWS,
       mouseEnabled,
       chordKeys: liveSessionId !== null,
     };
@@ -267,9 +270,10 @@ export function useAppController(props: AppProps) {
 
   const { columns, rows } = useTerminalSize();
 
-  const handleFocusQueueDispatch = useCallback(() => {
+  const handleFocusQueueDispatch = useCallback((): boolean => {
     dispatch({ kind: "focus_queue" });
-  }, [dispatch]);
+    return readOwner() === "queue";
+  }, [dispatch, readOwner]);
   const handleBlurQueueDispatch = useCallback(() => {
     dispatch({ kind: "blur_queue" });
   }, [dispatch]);
@@ -369,6 +373,8 @@ export function useAppController(props: AppProps) {
   });
 
   tooSmallRef.current = layout.tooSmall;
+  queueRowsRef.current = queueRows;
+  const queueVisible = queueRows >= MIN_FOCUSED_QUEUE_ROWS;
 
   const interactionFacts: InteractionFacts = {
     sessionId: activeSessionId,
@@ -380,6 +386,7 @@ export function useAppController(props: AppProps) {
     hasActiveBackgroundTasks,
     hasRunningLocalCommand: promptCtrl.localCommands.isRunning(activeSessionId),
     activeQueueLength: activeQueue.length,
+    queueVisible,
     mouseEnabled,
     chordKeys: activeSessionId !== null,
   };
@@ -427,7 +434,7 @@ export function useAppController(props: AppProps) {
     },
   });
 
-  const reconcileKey = `${activeSessionId ?? ""}\0${pendingPermissionRequestId ?? ""}\0${pendingAskQuestionId ?? ""}\0${activeTurnId ?? ""}\0${layout.tooSmall ? "1" : "0"}\0${isTurnRunning ? "1" : "0"}\0${activeQueue.length > 0 ? "1" : "0"}`;
+  const reconcileKey = `${activeSessionId ?? ""}\0${pendingPermissionRequestId ?? ""}\0${pendingAskQuestionId ?? ""}\0${activeTurnId ?? ""}\0${layout.tooSmall ? "1" : "0"}\0${isTurnRunning ? "1" : "0"}\0${activeQueue.length > 0 ? "1" : "0"}\0${queueVisible ? "1" : "0"}`;
   const lastReconcileKeyRef = useRef(reconcileKey);
   useEffect(() => {
     if (lastReconcileKeyRef.current === reconcileKey) {

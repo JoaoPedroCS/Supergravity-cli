@@ -41,6 +41,7 @@ export interface InteractionFacts {
   readonly hasActiveBackgroundTasks: boolean;
   readonly hasRunningLocalCommand: boolean;
   readonly activeQueueLength?: number;
+  readonly queueVisible?: boolean;
   readonly mouseEnabled: boolean;
   readonly chordKeys: boolean;
 }
@@ -194,11 +195,17 @@ export function isSearchActiveForFacts(
   return search.sessionId === facts.sessionId;
 }
 
+function canFocusQueue(
+  facts: Pick<InteractionFacts, "sessionId" | "activeQueueLength" | "queueVisible">,
+): boolean {
+  return facts.sessionId !== null && (facts.activeQueueLength ?? 0) > 0 && facts.queueVisible !== false;
+}
+
 export function deriveInteractionOwner(
   state: Pick<InteractionState, "overlay" | "search" | "queueSessionId" | "shellSessionId">,
   facts: Pick<
     InteractionFacts,
-    "sessionId" | "tooSmall" | "permissionRequestId" | "askQuestionId" | "activeQueueLength"
+    "sessionId" | "tooSmall" | "permissionRequestId" | "askQuestionId" | "activeQueueLength" | "queueVisible"
   >,
 ): InteractionOwner {
   const effectiveOverlay = resolveEffectiveOverlay(state.overlay, facts);
@@ -220,7 +227,7 @@ export function deriveInteractionOwner(
   if (isSearchActiveForFacts(state.search, facts)) {
     return "search";
   }
-  if (facts.sessionId !== null && state.queueSessionId === facts.sessionId && (facts.activeQueueLength ?? 0) > 0) {
+  if (canFocusQueue(facts) && state.queueSessionId === facts.sessionId) {
     return "queue";
   }
   if (facts.sessionId !== null && state.shellSessionId === facts.sessionId) {
@@ -299,6 +306,7 @@ export function deriveInteractionCapabilities(
     | "permissionRequestId"
     | "askQuestionId"
     | "activeQueueLength"
+    | "queueVisible"
     | "mouseEnabled"
     | "chordKeys"
   >,
@@ -443,7 +451,14 @@ export function isChordArmedForFacts(
   state: Pick<InteractionState, "overlay" | "search" | "queueSessionId" | "shellSessionId" | "chord">,
   facts: Pick<
     InteractionFacts,
-    "sessionId" | "turnId" | "tooSmall" | "permissionRequestId" | "askQuestionId" | "activeQueueLength" | "chordKeys"
+    | "sessionId"
+    | "turnId"
+    | "tooSmall"
+    | "permissionRequestId"
+    | "askQuestionId"
+    | "activeQueueLength"
+    | "queueVisible"
+    | "chordKeys"
   >,
 ): boolean {
   return state.chord.armed && !shouldDisarmChord(state.chord, deriveInteractionOwner(state, facts), facts);
@@ -563,10 +578,7 @@ export function transitionInteraction(
       }
 
       let nextQueueSessionId = state.queueSessionId;
-      if (
-        nextQueueSessionId !== null &&
-        (facts.sessionId === null || nextQueueSessionId !== facts.sessionId || (facts.activeQueueLength ?? 0) <= 0)
-      ) {
+      if (nextQueueSessionId !== null && (!canFocusQueue(facts) || nextQueueSessionId !== facts.sessionId)) {
         nextQueueSessionId = null;
       }
 
@@ -706,7 +718,7 @@ export function transitionInteraction(
     }
 
     case "focus_queue": {
-      if (facts.sessionId === null || previousOwner !== "prompt" || (facts.activeQueueLength ?? 0) <= 0) {
+      if (previousOwner !== "prompt" || !canFocusQueue(facts)) {
         return { state, effects: [] };
       }
       const nextEpoch = state.epoch + 1;

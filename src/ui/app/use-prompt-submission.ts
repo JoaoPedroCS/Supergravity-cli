@@ -74,7 +74,7 @@ export interface PromptSubmissionDeps {
   showStatusNotice: (message: string) => void;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
   onRestoreDraft: (draft: ScopedPendingDraft) => void;
-  onFocusQueue?: () => void;
+  onFocusQueue?: () => boolean;
   onBlurQueue?: () => void;
   onRemovePersistedSession?: (sessionId: SessionId) => void;
   localHistoryStore?: LocalHistoryStore | undefined;
@@ -478,8 +478,7 @@ export function usePromptSubmission({
     const items = promptQueue.readQueue(sessionId);
     if (items.length === 0) return false;
     if (items.length > 1) {
-      onFocusQueue?.();
-      return true;
+      return onFocusQueue?.() ?? false;
     }
     const only = items[0]!;
     const restored = promptInputRef.current?.restore({
@@ -495,8 +494,7 @@ export function usePromptSubmission({
   const handleFocusQueue = useCallback((): boolean => {
     const sessionId = store.getActiveSession()?.sessionId;
     if (!sessionId || promptQueue.readQueue(sessionId).length === 0) return false;
-    onFocusQueue?.();
-    return true;
+    return onFocusQueue?.() ?? false;
   }, [store, promptQueue.readQueue, onFocusQueue]);
 
   const handleQueueEdit = useCallback(

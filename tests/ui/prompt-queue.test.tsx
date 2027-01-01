@@ -699,6 +699,76 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.key("\r");
     await q.expectSent("$deslop");
   });
+
+  it("releases queue focus when terminal shrinks so invisible queue actions never delete prompts", async () => {
+    const open = new Map<string, { id: number | string; child: FakeChildProcess }>();
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        open.set(String(msg.params?.sessionId), { id: msg.id!, child });
+      },
+    });
+    await client.start();
+    const id = await client.createSession(absPath("/workspace/app"));
+    store.setActiveSession(id);
+    const tty = await renderTty(<App store={store} client={client} workspaceRoot={wsRoot("/workspace/app")} />, {
+      columns: 90,
+      rows: 24,
+    });
+    try {
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("> "));
+      for (const text of ["running", "q1", "q2"]) {
+        await act(async () => {
+          tty.stdin.write(text);
+        });
+        await act(async () => {
+          tty.stdin.write("\r");
+        });
+      }
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("2 queued"));
+      await act(async () => {
+        tty.stdin.write(ALT_Q);
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("▎ › q2"));
+
+      await tty.resize(90, 8);
+      await waitForFrame(tty.getLastFrame, (f) => !f.includes("2 queued"));
+      await act(async () => {
+        tty.stdin.write("d");
+      });
+      await flushMicrotasks();
+
+      await tty.resize(90, 24);
+      const restored = await waitForFrame(tty.getLastFrame, (f) => f.includes("2 queued"));
+      expect(restored).toContain("q1");
+      expect(restored).toContain("q2");
+      expect(restored).toContain("> d");
+      expect(restored).not.toContain("▎ › q2");
+
+      // Re-shrinking and pressing Alt+Q must not focus an invisible queue either
+      await act(async () => {
+        tty.stdin.write("\u0015");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => !f.includes("> d"));
+      await tty.resize(90, 8);
+      await waitForFrame(tty.getLastFrame, (f) => !f.includes("2 queued"));
+      await act(async () => {
+        tty.stdin.write(ALT_Q);
+      });
+      await act(async () => {
+        tty.stdin.write("c");
+      });
+      await flushMicrotasks();
+      await tty.resize(90, 24);
+      const afterClearAttempt = await waitForFrame(tty.getLastFrame, (f) => f.includes("2 queued"));
+      expect(afterClearAttempt).toContain("q1");
+      expect(afterClearAttempt).toContain("q2");
+      expect(afterClearAttempt).toContain("> c");
+      expect(server.invariantErrors).toEqual([]);
+    } finally {
+      await tty.unmount();
+      await client.stop();
+    }
+  });
 });
 
 describe("prompt queue title", () => {
