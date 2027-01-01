@@ -644,6 +644,12 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.frame()).toContain("▎ › q2");
     expect(q.frame()).toContain("q1");
     expect(q.frame()).not.toContain("paused");
+
+    // Two Kitty 'p' presses in one chunk must toggle pause twice and leave the queue unpaused
+    await q.key("\u001b[112u\u001b[112u");
+    await flushMicrotasks();
+    expect(q.frame()).toContain("2 queued");
+    expect(q.frame()).not.toContain("paused");
   });
   it("preserves pasted literal $ text across queue recall, queue edit, and failed-send restoration", async () => {
     const q = await mount();

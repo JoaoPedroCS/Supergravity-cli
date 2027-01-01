@@ -283,12 +283,12 @@ export function usePromptQueue({
 
   const isPaused = useCallback(
     (sessionId: SessionId): boolean => {
-      if ((queues.get(sessionId)?.length ?? 0) === 0) return false;
-      if (pausedSessions.has(sessionId)) return true;
+      if ((queuesRef.current.get(sessionId)?.length ?? 0) === 0) return false;
+      if (pausedRef.current.has(sessionId)) return true;
       const status = store.getSession(sessionId)?.status;
       return status !== undefined && !isSessionBusy(status) && !FLUSH_STATUSES.has(status);
     },
-    [queues, pausedSessions, store],
+    [store],
   );
 
   const setPaused = useCallback(
