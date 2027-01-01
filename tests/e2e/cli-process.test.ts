@@ -3838,10 +3838,11 @@ setInterval(() => {}, 10000);
     expect(written).toContain("\u001b[?25l");
 
     await vi.waitFor(() => expect(stripVTControlCharacters(written)).toContain("earlykeys"));
-    stdin.write("\x15");
 
     await vi.waitFor(() => expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1));
     expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["  hi  "]);
+    stdin.write("\x15");
+    await vi.waitFor(() => expect(stdin.readableLength).toBe(0));
     stdin.write("bye");
     stdin.write("\r");
     await vi.waitFor(() => expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(["  hi  ", "bye"]));
