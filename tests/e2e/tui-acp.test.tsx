@@ -1235,6 +1235,71 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         },
       },
       {
+        name: "exports locally even when advertised and preserves an existing destination",
+        handlers: advertise("export"),
+        run: async (c) => {
+          await c.submit("/export json saved file.json");
+          const file = path.join(c.workspace, "saved file.json");
+          await waitForFast(() => expect(fs.existsSync(file)).toBe(true));
+          const data = fs.readFileSync(file, "utf8");
+          expect(JSON.parse(data).sessionId).toBe(c.sessionId);
+          await c.submit("/export md saved file.json");
+          await waitForFrame(c.frame, (f) => f.includes("Export failed"));
+          expect(fs.readFileSync(file, "utf8")).toBe(data);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "context ignores paste, repeats and releases and dispatches compact once",
+        handlers: advertise("compact"),
+        run: async (c) => {
+          await c.submit("/context");
+          await waitForFrame(c.frame, (f) => f.includes("Estimated text"));
+          await c.keys("\x1b[200~x\x1b[201~", "\x1b[99;1:2u", "\x1b[99;1:3u", "\x1b[99;5u");
+          expect(c.frame()).toContain("Estimated text");
+          await c.keys(
+            "cc"
+              .split("")
+              .map(() => "\x1b[99u")
+              .join(""),
+          );
+          await waitForFast(() => expect(c.texts()).toEqual(["/compact"]));
+          expect(c.frame()).not.toContain("Estimated text");
+        },
+      },
+      {
+        name: "context blocks clear during a turn and clears once after reopening",
+        run: async (c) => {
+          await c.startTurn();
+          await c.submit("/context");
+          await waitForFrame(c.frame, (f) => f.includes("Estimated text"));
+          await c.keys("x");
+          expect(c.calls("session/new")).toHaveLength(1);
+          expect(c.frame()).toContain("Estimated text");
+          await pressEsc(c.instance.stdin);
+          c.finish();
+          await waitForFast(() => expect(c.session().status).toBe("done"));
+          await c.submit("/context");
+          await waitForFrame(c.frame, (f) => f.includes("Estimated text"));
+          await c.keys("\x1b[120u\x1b[120u");
+          await waitForFast(() => expect(c.store.getActiveSessionId()).toBe("s-2"));
+          expect(c.calls("session/new")).toHaveLength(2);
+          expect(c.texts()).toEqual(["work"]);
+        },
+      },
+      {
+        name: "context disables unadvertised compact and closes before fork",
+        run: async (c) => {
+          await c.submit("/context");
+          await waitForFrame(c.frame, (f) => f.includes("Estimated text"));
+          await c.keys("c");
+          expect(c.frame()).toContain("Estimated text");
+          await c.keys("f");
+          await waitForFast(() => expect(c.calls("session/fork")).toHaveLength(1));
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
         name: "/compact forwards verbatim and reports context before → after",
         handlers: {
           ...advertise("compact"),
@@ -2032,6 +2097,34 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
     });
 
+    it("organizes unloaded rows with Alt chords and clamps after archiving the last row", async () => {
+      const { server, instance, store } = await mountRealApp({
+        onSessionList: (msg, child) =>
+          child.respond(msg.id!, {
+            sessions: [
+              { sessionId: "recent", cwd: "/workspace/app", title: "Newer", updatedAt: "2026-04-01" },
+              { sessionId: "older", cwd: "/workspace/app/lib", title: "Patch", updatedAt: "2026-01-01" },
+            ],
+          }),
+      });
+      const frame = () => instance.lastFrame() ?? "";
+      await typeAndSubmit(instance, "/resume");
+      await waitForFrame(frame, (f) => f.includes("Newer") && f.includes("Patch"));
+      await writeKeys(instance, ["\x1b[B\x1bp\r"]);
+      await waitForFrame(frame, (f) => f.indexOf("Patch") < f.indexOf("Newer") && f.includes("Patch"));
+      expect(store.getSessionLocalMeta(sid("older"))?.pinned).toBe(true);
+      expect(server.requests.some((r) => r.method === "session/load")).toBe(false);
+      await writeKeys(instance, ["\x1b[F", "\x1ba"]);
+      await waitForFrame(frame, (f) => f.includes("Patch") && !f.includes("Newer"));
+      expect(store.getSessionLocalMeta(sid("recent"))?.archived).toBe(true);
+      await writeKeys(instance, ["\t"]);
+      await waitForFrame(frame, (f) => f.includes("Newer") && !f.includes("Patch"));
+      await writeKeys(instance, ["\x1ba"]);
+      await waitForFrame(frame, (f) => f.includes("No past sessions"));
+      await writeKeys(instance, ["\t", "\r\r"]);
+      await waitForFast(() => expect(store.getActiveSessionId()).toBe("older"));
+      expect(server.requests.filter((r) => r.method === "session/load")).toHaveLength(1);
+    });
     it("orders the full scoped /resume list newest first, excludes open and builder sessions, and resumes the intended raw ID", async () => {
       const { server, store, instance } = await mountRealApp({
         onSessionList: (msg, child) => {
@@ -2408,6 +2501,105 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       };
     }
 
+    it("waits for setup, retries a failed picker load and submits the startup prompt once", async () => {
+      let attempts = 0;
+      const startup = { filter: "", overrides: { modeId: "plan" }, prompt: "  hello  " };
+      const { instance, server, client, store } = await mountRealApp(
+        {
+          ...resumeHandlers(),
+          onSessionLoad: (msg, child) => {
+            if (!attempts++) child.respondError(msg.id!, -32000, "retry load");
+            else child.respond(msg.id!, defaultSessionNewPayload("past-in"));
+          },
+        },
+        { startup, firstLaunch: true, localConfigStore: createInMemoryConfigStore({}) },
+        { createInitial: false },
+      );
+      const frame = () => instance.lastFrame() ?? "";
+      await waitForFrame(frame, (f) => /Esc.*skip/.test(f));
+      expect(server.requests.some((r) => r.method === "session/list")).toBe(false);
+      await pressEsc(instance.stdin);
+      await waitForFrame(frame, (f) => f.includes("Old chat"));
+      await writeKeys(instance, ["\r\r"]);
+      await waitForFrame(frame, (f) => f.includes("retry load"));
+      expect(server.prompts).toEqual([]);
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(frame, (f) => f.includes("Old chat"));
+      await writeKeys(instance, ["\r\r"]);
+      await waitForFast(() => expect(server.prompts).toHaveLength(1));
+      expect(server.prompts[0]).toMatchObject({ sessionId: "past-in", prompt: [{ text: "  hello  " }] });
+      expect(server.requests.filter((r) => r.method.startsWith("session/")).map((r) => r.method)).toEqual([
+        "session/list",
+        "session/load",
+        "session/list",
+        "session/load",
+        "session/set_config_option",
+        "session/prompt",
+      ]);
+      await act(async () => {
+        instance.rerender(
+          <App
+            key="remount"
+            startup={startup}
+            store={store}
+            client={client}
+            workspaceRoot={wsRoot("/workspace/app")}
+          />,
+        );
+      });
+      await waitForFrame(frame, (f) => f.includes("Ctx:"));
+      expect(server.prompts).toHaveLength(1);
+    });
+    it("drops a cancelled resume intent while another session takes ownership", async () => {
+      let release = () => {};
+      const { instance, server, store } = await mountRealApp(
+        {
+          ...resumeHandlers(),
+          onSessionLoad: (msg, child) => {
+            release = () => child.respond(msg.id!, defaultSessionNewPayload("past-in"));
+          },
+        },
+        { startup: { filter: "Old", overrides: { modeId: "plan" }, prompt: "never send" } },
+        { createInitial: false },
+      );
+      const frame = () => instance.lastFrame() ?? "";
+      await waitForFrame(frame, (f) => f.includes("Old chat"));
+      await writeKeys(instance, ["\r"]);
+      await waitForFast(() => expect(server.requests.some((r) => r.method === "session/load")).toBe(true));
+      await waitForFrame(frame, (f) => f.includes("Loading past sessions"));
+      await writeKeys(instance, ["x", "\x1b[200~paste\x1b[201~", "\t"]);
+      expect(frame()).not.toMatch(/Oldx|paste|Archived/);
+      await pressEsc(instance.stdin);
+      await typeAndSubmit(instance, "/new");
+      await waitForFast(() => expect(store.getActiveSessionId()).toBe("s-1"));
+      await act(async () => {
+        release();
+        await flushMicrotasks();
+      });
+      await waitForFast(() => expect(store.getSession(sid("past-in"))?.modelId).toBeTruthy());
+      expect(store.getActiveSessionId()).toBe("s-1");
+      expect(server.prompts).toEqual([]);
+      expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
+    });
+    it.each(["/unknown-local", " ordinary  "])("consumes startup %s once across remounts", async (prompt) => {
+      const startup = { sessionId: sid("s-1"), prompt };
+      const { instance, store, client, server } = await mountRealApp({}, { startup });
+      const frame = () => instance.lastFrame() ?? "";
+      await waitForFrame(frame, (f) => f.includes(prompt.startsWith("/") ? "Unknown command" : "ordinary"));
+      await act(async () => {
+        instance.rerender(
+          <App
+            key="remount"
+            startup={startup}
+            store={store}
+            client={client}
+            workspaceRoot={wsRoot("/workspace/app")}
+          />,
+        );
+      });
+      await waitForFrame(frame, (f) => f.includes("Ctx:"));
+      expect(server.prompts.map((p) => p.prompt[0]?.text)).toEqual(prompt.startsWith("/") ? [] : [prompt]);
+    });
     it("shows every warning when saved session settings fail to restore", async () => {
       const { instance, store } = await mountRealApp({
         ...resumeHandlers(),
@@ -2426,7 +2618,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       });
     });
 
-    it("resume restores the saved model, effort and mode", async () => {
+    it.each([false, true])("resume restores saved model, effort and mode unless cancelled (%s)", async (cancel) => {
       const dir = mkTemp("sgy-resume-");
       const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
       metaStore.setSessionSettings(sid("past-in"), {
@@ -2435,7 +2627,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         modeId: "plan",
       });
       const store = new SessionStore({ badgeThrottleMs: 0, localMetaStore: metaStore });
-      const { server, client } = createConnectedClient(resumeHandlers(), { store });
+      let release = () => {};
+      const { server, client } = createConnectedClient(
+        {
+          ...resumeHandlers(),
+          onSetModel(msg, child) {
+            release = () => child.respond(msg.id!, {});
+            if (!cancel) release();
+          },
+        },
+        { store },
+      );
       stopClients.push(async () => {
         await client.stop();
         expect(server.invariantErrors).toEqual([]);
@@ -2451,6 +2653,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFast(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
       server.requests.length = 0;
       await writeKeys(instance, ["\r"]);
+      if (cancel) {
+        await waitForFast(() => expect(server.requests.some((r) => r.method === "session/set_model")).toBe(true));
+        await pressEsc(instance.stdin);
+        await act(async () => {
+          release();
+          await flushMicrotasks();
+        });
+        await waitForFast(() => expect(store.getSession(sid("past-in"))?.modelId).toBe("claude-opus-5-5"));
+        expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
+        expect(store.getActiveSessionId()).toBe(id);
+        return;
+      }
       await waitForFast(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
       const sent = server.requests
         .filter((r) => r.method === "session/set_model" || r.method === "session/set_config_option")

@@ -65,6 +65,7 @@ export const loadPermissionModal = () =>
 
 export type AppControllerState = ReturnType<typeof useAppController>;
 
+const consumedLaunches = new WeakSet<NonNullable<AppProps["startup"]>>();
 export function useAppController(props: AppProps) {
   const {
     store,
@@ -327,6 +328,20 @@ export function useAppController(props: AppProps) {
     onRemovePersistedSession: openSessions.removePersistedSession,
   });
 
+  const submitPrompt = promptCtrl.submission.handleSubmitPrompt;
+  const startup = props.startup;
+  useEffect(() => {
+    if (!startup || consumedLaunches.has(startup) || overlay?.kind === "setup") return;
+    consumedLaunches.add(startup);
+    if (overlay || readInteractionState().overlay) return;
+    if ("sessionId" in startup) {
+      if (store.getActiveSessionId() !== startup.sessionId) return;
+      submitPrompt(startup.prompt);
+      if (props.startupWarning) showStatusNotice(props.startupWarning);
+    } else if (!store.getActiveSessionId()) {
+      setOverlay({ kind: "sessions", focus: "resume", resumeFilter: startup.filter, startup });
+    }
+  }, [startup, overlay, readInteractionState, store, submitPrompt, setOverlay, props.startupWarning, showStatusNotice]);
   localCommandsRef.current = promptCtrl.localCommands;
   readQueueRef.current = promptCtrl.submission.readQueue;
   const activeQueue = (activeSessionId && promptCtrl.submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
@@ -606,7 +621,12 @@ export function useAppController(props: AppProps) {
     return modelAccent ? { text: sessionThoughtLevel, color: modelAccent } : { text: sessionThoughtLevel };
   }, [headerScrollsWithChat, sessionThoughtLevel, modelAccent]);
 
+  const isCurrentOverlay = useCallback(
+    (instanceId: number) => readInteractionState().overlay?.instanceId === instanceId,
+    [readInteractionState],
+  );
   const overlayHandlers = useOverlayHandlers({
+    isCurrentOverlay,
     closeOverlay,
     openDefaultModelPicker,
     reopenConfigSettings,

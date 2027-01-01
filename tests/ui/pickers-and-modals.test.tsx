@@ -2650,6 +2650,36 @@ describe("<ResumePicker />", () => {
     { sessionId: sid("s-normal"), cwd: absPath("/w/app"), title: "Normal session" },
   ];
 
+  it("filters by local title, cwd and ID and rejects pasted or modified actions", async () => {
+    const onOrganize = vi.fn(),
+      onResume = vi.fn();
+    const tty = await renderTty(
+      <ResumePicker
+        listState={{ kind: "populated", sessions: pastSessions }}
+        localMeta={{ "s-normal": { title: "Paper" } }}
+        onOrganize={onOrganize}
+        onResume={onResume}
+        onClose={vi.fn()}
+      />,
+      { columns: 90, rows: 18 },
+    );
+    try {
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Paper"));
+      for (const key of ["\x1b[112;3:2u", "\x1b[97;3:3u", "\x1b[112;7u", "\x1b[97;4u", "\x1b[13;1:2u", "\x1b[13;1:3u"])
+        tty.stdin.write(key);
+      tty.stdin.write("pa");
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("filter: pa") && f.includes("Paper"));
+      for (const term of ["s-builder", "/w/app"]) {
+        await pressEsc(tty.stdin);
+        tty.stdin.write("\x1b[200~" + term + "\x1b[201~");
+        await waitForFrame(tty.getLastFrame, (f) => f.includes("filter: " + term) && f.includes("Ephemeral builder"));
+      }
+      expect(onOrganize).not.toHaveBeenCalled();
+      expect(onResume).not.toHaveBeenCalled();
+    } finally {
+      await tty.unmount();
+    }
+  });
   it("gives the shortcut row back to past sessions and keeps the external turns note", async () => {
     const tty = await renderTty(
       <HintPreference value={false}>

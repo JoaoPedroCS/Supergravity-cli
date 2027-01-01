@@ -185,6 +185,7 @@ const DISPATCH: DispatchRow[] = [
   { input: "/doesnotexist", mode: "none", result: "unknown" },
   { input: "/config", opened: [{ kind: "settings", tab: "config" }] },
   { input: "/usage", opened: [usage] },
+  { input: "/export csv", commands: ["export"], banner: /Usage: \/export/ },
   { input: "/context", opened: [{ kind: "context" }] },
   { input: "/view", system: /No tool calls to view/ },
   { input: "/view", commands: ["view"], system: /No tool calls to view/ },

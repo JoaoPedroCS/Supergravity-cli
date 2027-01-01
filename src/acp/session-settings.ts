@@ -137,6 +137,7 @@ export function restoreSessionSettings(
   store: Pick<SessionStore, "getSession">,
   sessionId: SessionId,
   saved: SessionSettings | undefined,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   if (!saved) {
     return Promise.resolve([]);
@@ -150,6 +151,6 @@ export function restoreSessionSettings(
       ...(saved.thoughtLevel ? { effort: saved.thoughtLevel } : {}),
       ...(saved.modeId ? { modeId: saved.modeId } : {}),
     },
-    { missingModel: "skip" },
+    { missingModel: "skip", signal },
   );
 }

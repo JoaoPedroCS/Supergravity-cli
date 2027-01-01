@@ -1,50 +1,14 @@
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { cellWidth, graphemes, truncateCells } from "./text-layout.js";
 
-export interface SortablePastSession {
-  sessionId: string;
-  cwd: string;
-  title?: string;
-  overrideTitle?: string;
-  updatedAt?: string;
-}
-
+import { compareIds } from "../store/resume-candidates.js";
+export { parseUpdatedAtMs, sortPastSessions, type SortablePastSession } from "../store/resume-candidates.js";
 const BASE_SHORT_ID_LEN = 8;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const MONTH_MS = 30 * DAY_MS;
 const YEAR_MS = 365 * DAY_MS;
-
-export function parseUpdatedAtMs(updatedAt: string | undefined): number | null {
-  if (!updatedAt) return null;
-  const trimmed = updatedAt.trim();
-  if (trimmed.length === 0) return null;
-  const ms = Date.parse(trimmed);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-function compareIds(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-export function sortPastSessions<T extends SortablePastSession>(sessions: readonly T[]): T[] {
-  return sessions
-    .map((session) => ({ session, updatedAtMs: parseUpdatedAtMs(session.updatedAt) }))
-    .sort((a, b) => {
-      if (a.updatedAtMs !== null && b.updatedAtMs !== null) {
-        if (a.updatedAtMs !== b.updatedAtMs) {
-          return b.updatedAtMs - a.updatedAtMs;
-        }
-      } else if (a.updatedAtMs !== null) {
-        return -1;
-      } else if (b.updatedAtMs !== null) {
-        return 1;
-      }
-      return compareIds(a.session.sessionId, b.session.sessionId);
-    })
-    .map((entry) => entry.session);
-}
 
 export function formatRelativeTime(updatedAtMs: number | null, nowMs: number): string | null {
   if (updatedAtMs === null) return null;

@@ -1,47 +1,20 @@
-import { boundToolCommandText, boundToolOutputText, toolCallOutcome } from "../store/tool-call-model.js";
+import {
+  boundToolCommandText,
+  COMMAND_LOSS_TEXT,
+  OUTPUT_LOSS_TEXT,
+  type OutputSource,
+  toolCallOutcome,
+  toolCallOutputSource,
+} from "../store/tool-call-model.js";
 import type { ToolCallRecord } from "../types/acp.js";
 import { cleanTranscriptText } from "../util/terminal-text.js";
 
 const OUTPUT_PREVIEW_LINES = 3;
 export const EXPANDED_MAX_LINES = 200;
 
-export const OUTPUT_LOSS_TEXT = "… (output too long: middle not kept)";
-export const COMMAND_LOSS_TEXT = "… (command too long: middle not kept)";
+export { COMMAND_LOSS_TEXT, OUTPUT_LOSS_TEXT, type OutputSource, toolCallOutputSource };
 
 export type OutputItem = { kind: "line"; text: string } | { kind: "loss" };
-
-export interface OutputSource {
-  text: string;
-  cut?: number;
-  sanitized?: boolean;
-}
-
-function rawOutputSource(toolCall: ToolCallRecord): OutputSource | null {
-  if (toolCall.outputText !== undefined) {
-    if (toolCall.outputTextCut === undefined && !toolCall.outputText.trim()) return null;
-    return toolCall.outputTextCut !== undefined
-      ? { text: toolCall.outputText, cut: toolCall.outputTextCut, sanitized: true }
-      : { text: toolCall.outputText, sanitized: true };
-  }
-  const raw = toolCall.rawOutput;
-  if (typeof raw !== "object" || raw === null) return null;
-  const output = (raw as { output?: unknown }).output;
-  if (typeof output !== "string") return null;
-  const bounded = boundToolOutputText(output);
-  if (!bounded) return null;
-  return bounded.cut !== undefined
-    ? { text: bounded.text, cut: bounded.cut, sanitized: true }
-    : { text: bounded.text, sanitized: true };
-}
-
-export function toolCallOutputSource(toolCall: ToolCallRecord, allowFallback = true): OutputSource | null {
-  const raw = rawOutputSource(toolCall);
-  if (raw !== null && (raw.cut === undefined || raw.text.trim().length > 0)) return raw;
-  if (!allowFallback) return raw;
-  const result = toolCall.resultText;
-  if (result === undefined || (toolCall.resultTextCut === undefined && !result.trim())) return raw;
-  return toolCall.resultTextCut !== undefined ? { text: result, cut: toolCall.resultTextCut } : { text: result };
-}
 
 function splitCleanLines(text: string, sanitized: boolean): string[] {
   const cleaned = sanitized ? text : cleanTranscriptText(text, { keepLayout: true });

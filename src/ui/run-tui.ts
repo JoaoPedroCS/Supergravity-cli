@@ -1,7 +1,8 @@
+import { isResumeCandidate } from "../store/resume-candidates.js";
 import React from "react";
 import { render, type Instance, type RenderOptions } from "ink";
 import { createDefaultRemoteControl, type RemoteControlRunner } from "../acp/remote-control.js";
-import type { BootstrappedEngine } from "../engine/bootstrap.js";
+import type { InteractiveEngine } from "../engine/bootstrap.js";
 import type { SessionStore } from "../store/session-store.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { isDumbTerminal } from "../util/terminal-caps.js";
@@ -35,7 +36,7 @@ export interface TuiController {
 }
 
 export interface RunTuiOptions {
-  engine: BootstrappedEngine;
+  engine: InteractiveEngine;
   stdout: TuiStdout;
   stdin?: ScrollbackStdin;
   env?: NodeJS.ProcessEnv;
@@ -62,18 +63,20 @@ export function formatResumeHint(store: SessionStore): string | null {
   if (!session || session.entries.length === 0) {
     return null;
   }
+  const meta = store.getSessionLocalMeta(session.sessionId);
+  if (!isResumeCandidate(meta)) return null;
   const { text } = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
     title: session.title,
     firstPrompt: session.firstPrompt,
-    overrideTitle: store.getSessionLocalMeta(session.sessionId)?.title,
+    overrideTitle: meta?.title,
   });
   const chars = Array.from(stripTerminalControls(text));
   const title =
     chars.length > RESUME_HINT_TITLE_MAX_CHARS
       ? `${chars.slice(0, RESUME_HINT_TITLE_MAX_CHARS - 1).join("")}…`
       : chars.join("");
-  return `${dim(`Session "${title}" saved · resume with: sgy, then /resume`)}\n`;
+  return `${dim(`Session "${title}" saved · resume with: sgy ${/^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/.test(session.sessionId) ? "-r " + session.sessionId : "-c"}`)}\n`;
 }
 
 export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
@@ -226,6 +229,7 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
     remoteControl: rc,
     localConfigStore: engine.localConfigStore,
     firstLaunch: engine.firstLaunch,
+    ...(engine.startup ? { startup: engine.startup } : {}),
     openSessionsStore: engine.openSessionsStore,
     localHistoryStore: engine.localHistoryStore,
     launchAutoCompact: engine.launchAutoCompact,

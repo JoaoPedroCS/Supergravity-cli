@@ -1483,11 +1483,13 @@ describe("Agents view input, scrolling and loading", () => {
     expect(bottom.split("\n").length).toBeLessThanOrEqual(20);
   });
 
-  async function renderLoadingOverlay() {
+  async function renderLoadingOverlay(held = "session/load") {
     let releaseLoad!: () => void;
     const { server, store, client } = createConnectedClient({
-      onSessionLoad: (msg, child) => {
+      onMessage: (msg, child) => {
+        if (msg.method !== held) return false;
         releaseLoad = () => child.respond(msg.id!, {});
+        return true;
       },
     });
     await client.start();
@@ -1506,7 +1508,15 @@ describe("Agents view input, scrolling and loading", () => {
           mascotState: "idle",
           columns: 110,
           rows: 24,
-          persistedSessions: [{ sessionId: sid("persisted-1"), cwd: absPath("/work/repo"), title: "Saved API work" }],
+          persistedSessions: [
+            {
+              sessionId: sid("persisted-1"),
+              cwd: absPath("/work/repo"),
+              title: "Saved API work",
+              modelId: "gemini-4-helium",
+              modeId: "plan",
+            },
+          ],
           onClose,
           onError: vi.fn(),
         }),
@@ -1541,9 +1551,52 @@ describe("Agents view input, scrolling and loading", () => {
       });
       expect(view.loadRequests()).toBe(1);
       expect(view.store.getActiveSession()?.sessionId).toBe("persisted-1");
+      expect(view.server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(1);
       expect(view.server.invariantErrors).toEqual([]);
     } finally {
       await view.client.stop();
+    }
+  });
+
+  it.each([
+    ["session/load", "new"],
+    ["session/load", "close"],
+    ["session/set_model", "new"],
+    ["session/set_model", "close"],
+  ])("cancels saved restore during %s on %s", async (held, action) => {
+    const view = await renderLoadingOverlay(held);
+    const press = async (key: string) => {
+      await act(async () => {
+        view.instance.stdin.write(key);
+      });
+    };
+    try {
+      await press(DOWN);
+      await press("\r");
+      await vi.waitFor(() => expect(view.server.requests.some((r) => r.method === held)).toBe(true));
+      if (action === "new") {
+        await press(DOWN);
+        await press("\r");
+        expect(view.instance.lastFrame()).toContain("Select model");
+      } else {
+        await press(CTRL_X);
+        await press(CTRL_X);
+        expect(view.store.getSession(sid("persisted-1"))).toBeFalsy();
+      }
+      await act(async () => {
+        view.release();
+      });
+      await flushMicrotasks();
+      expect(view.server.requests.filter((r) => r.method === "session/set_config_option")).toEqual([]);
+      expect(view.server.requests.filter((r) => r.method === "session/set_model")).toHaveLength(
+        held === "session/load" ? 0 : 1,
+      );
+      expect(view.store.getActiveSessionId()).toBe(view.liveId);
+      expect(view.onClose).not.toHaveBeenCalled();
+      if (action === "new") expect(view.instance.lastFrame()).toContain("Select model");
+    } finally {
+      await view.client.stop();
+      expect(view.server.invariantErrors).toEqual([]);
     }
   });
 
@@ -1569,6 +1622,7 @@ describe("Agents view input, scrolling and loading", () => {
       await vi.waitFor(() => expect(view.store.getSession(sid("persisted-1"))).toBeDefined());
       await flushMicrotasks();
       expect(view.store.getActiveSession()?.sessionId).toBe(view.liveId);
+      expect(view.server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(0);
       expect(view.server.invariantErrors).toEqual([]);
     } finally {
       await view.client.stop();

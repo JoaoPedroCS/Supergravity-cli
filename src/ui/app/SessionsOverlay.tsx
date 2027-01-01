@@ -26,6 +26,8 @@ import {
   restoreSessionSettings,
 } from "../new-session.js";
 import { buildBuilderTtlMap, buildOrchestratorArtPair } from "../orchestrator-display.js";
+import { loadResume, type PickerLaunch } from "../../engine/launch-session.js";
+import { formatSessionWarnings } from "../../engine/new-session.js";
 import { type ResumeListState, ResumePicker } from "../ResumePicker.js";
 import { type SessionPreviewInfo, SessionSwitcher } from "../SessionSwitcher.js";
 import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
@@ -53,6 +55,9 @@ export interface SessionsOverlayProps {
   rows: number;
   focus?: "open" | "resume";
   resumeFilter?: string;
+  startup?: PickerLaunch;
+  isCurrent?: () => boolean;
+  onSubmitPrompt?: (text: string) => void;
   agyVersion?: string | undefined;
   accountTier?: AccountTier | null;
   quotaState?: QuotaViewState | null;
@@ -87,6 +92,9 @@ export function SessionsOverlay({
   rows,
   focus = "open",
   resumeFilter,
+  startup,
+  isCurrent,
+  onSubmitPrompt,
   agyVersion,
   accountTier,
   quotaState,
@@ -133,6 +141,14 @@ export function SessionsOverlay({
     setResumeListState(next);
   }, []);
   const mountedRef = useRef(true);
+  const resumeAbort = useRef<AbortController | null>(null);
+  const savedLoad = useRef<{ id: SessionId; controller: AbortController } | null>(null);
+  const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
+  const cancelSavedLoad = useCallback(() => {
+    savedLoad.current?.controller.abort();
+    savedLoad.current = null;
+    setLoadingTitle(null);
+  }, []);
   const listRequestSeqRef = useRef(0);
 
   const refreshPastSessions = useCallback(async () => {
@@ -163,13 +179,17 @@ export function SessionsOverlay({
   useEffect(() => {
     mountedRef.current = true;
     if (focus === "resume") {
-      void refreshPastSessions();
+      if (startup?.error) updateResumeListState({ kind: "error", message: startup.error });
+      else void refreshPastSessions();
     }
     return () => {
+      resumeAbort.current?.abort();
+      resumeAbort.current = null;
+      cancelSavedLoad();
       mountedRef.current = false;
       listRequestSeqRef.current += 1;
     };
-  }, [refreshPastSessions, focus]);
+  }, [refreshPastSessions, focus, startup, updateResumeListState, cancelSavedLoad]);
 
   const loadedIds = useMemo(() => new Set(badges.map((badge) => badge.sessionId)), [badges]);
   const unloadedSessions = useMemo(
@@ -200,17 +220,10 @@ export function SessionsOverlay({
     store.refreshCheckouts(checkoutExtras);
   }, [store, checkoutFolderKey, checkoutExtras]);
 
-  const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
-  // The session whose `session/load` is in flight. A ref, not state, so two Enters in one
-  // stdin chunk see it; any other choice clears it so a late load cannot switch sessions.
-  const loadingSessionIdRef = useRef<SessionId | null>(null);
   const handleSelectSession = useCallback(
     (sessionId: SessionId) => {
-      if (loadingSessionIdRef.current === sessionId) {
-        return;
-      }
-      loadingSessionIdRef.current = null;
-      setLoadingTitle(null);
+      if (savedLoad.current?.id === sessionId) return;
+      cancelSavedLoad();
       if (store.getSession(sessionId)) {
         store.setActiveSession(sessionId);
         onClose();
@@ -236,32 +249,33 @@ export function SessionsOverlay({
           overrideTitle: localSaved?.title,
         }).text,
       );
-      loadingSessionIdRef.current = sessionId;
+      const abort = new AbortController();
+      savedLoad.current = { id: sessionId, controller: abort };
       const activeAtStart = store.getActiveSessionId();
       const stillWanted = () =>
-        mountedRef.current && loadingSessionIdRef.current === sessionId && store.getActiveSessionId() === activeAtStart;
+        mountedRef.current &&
+        !abort.signal.aborted &&
+        isCurrent?.() !== false &&
+        store.getActiveSessionId() === activeAtStart;
       void client
         .loadSession(sessionId, unloaded.cwd)
         .then(async () => {
-          const warnings = await restoreSessionSettings(client, store, sessionId, saved);
-          if (stillWanted()) {
-            loadingSessionIdRef.current = null;
-            store.setActiveSession(sessionId);
-            onClose();
-          }
-          if (warnings.length > 0) {
-            onError(warnings.join(" · "));
-          }
+          if (!stillWanted() || !store.getSession(sessionId)) return;
+          const warnings = await restoreSessionSettings(client, store, sessionId, saved, abort.signal);
+          if (!stillWanted() || !store.getSession(sessionId)) return;
+          savedLoad.current = null;
+          store.setActiveSession(sessionId);
+          onClose();
+          if (warnings.length > 0) onError(warnings.join(" · "));
         })
         .catch((error) => {
-          if (stillWanted()) {
-            loadingSessionIdRef.current = null;
-            onClose();
-          }
+          if (!stillWanted()) return;
+          savedLoad.current = null;
+          onClose();
           onError(`Failed to restore session: ${errorMessage(error)}`);
         });
     },
-    [store, unloadedById, client, onClose, onError],
+    [store, unloadedById, client, onClose, onError, isCurrent, cancelSavedLoad],
   );
 
   const [creatingNewSession, setCreatingNewSession] = useState(false);
@@ -286,6 +300,7 @@ export function SessionsOverlay({
   const effectiveTemplate = template ?? lastTemplateRef.current;
 
   const handleNewSession = useCallback(() => {
+    cancelSavedLoad();
     if (effectiveTemplate) {
       setCreatingNewSession(true);
       return;
@@ -294,7 +309,7 @@ export function SessionsOverlay({
     void createAndActivateSession(client, store, launchFolder, newSessionDefaults, onError).catch((error) => {
       onError(`Failed to create session: ${errorMessage(error)}`);
     });
-  }, [effectiveTemplate, client, store, launchFolder, newSessionDefaults, onClose, onError]);
+  }, [cancelSavedLoad, effectiveTemplate, client, store, launchFolder, newSessionDefaults, onClose, onError]);
 
   const agentsDraft = useAgentsDraft({
     client,
@@ -482,27 +497,52 @@ export function SessionsOverlay({
     orchestratorConfig,
   ]);
 
-  const handleResumeSession = useCallback(
-    (sessionId: SessionId, cwd: AbsolutePath) => {
-      onClose();
-      // Read before loading: replayed config updates must not change what is restored.
-      const saved = store.getSessionLocalMeta(sessionId);
-      void client
-        .loadSession(sessionId, cwd)
-        .then(async () => {
-          const warnings = await restoreSessionSettings(client, store, sessionId, saved);
-          store.setActiveSession(sessionId);
-          if (warnings.length > 0) {
-            onError(warnings.join(" · "));
-          }
-        })
-        .catch((error) => {
-          onError(`Failed to resume session: ${errorMessage(error)}`);
-        });
-    },
-    [client, store, onClose, onError],
-  );
-
+  React.useLayoutEffect(() => {
+    const owner = store.getActiveSessionId();
+    const unsubscribe = store.subscribeActive(() => {
+      if (store.getActiveSessionId() === owner) return;
+      cancelSavedLoad();
+      if (resumeAbort.current) {
+        resumeAbort.current.abort();
+        resumeAbort.current = null;
+        if (isCurrent?.() !== false) onClose();
+      }
+    });
+    return unsubscribe;
+  }, [store, isCurrent, onClose, cancelSavedLoad]);
+  const handleResumeSession = (sessionId: SessionId, cwd: AbsolutePath) => {
+    if (resumeAbort.current || isCurrent?.() === false) return;
+    const abort = new AbortController();
+    resumeAbort.current = abort;
+    const owner = store.getActiveSessionId();
+    const current = () =>
+      mountedRef.current && !abort.signal.aborted && isCurrent?.() !== false && store.getActiveSessionId() === owner;
+    updateResumeListState({ kind: "loading", resuming: true });
+    void loadResume(
+      client,
+      store,
+      { sessionId, cwd },
+      workspaceRoot,
+      persistedSessions,
+      startup?.overrides,
+      abort.signal,
+      current,
+    )
+      .then((warnings) => {
+        if (!current() || !store.getSession(sessionId)) return;
+        resumeAbort.current = null;
+        onClose();
+        store.setActiveSession(sessionId);
+        if (startup?.prompt && store.getActiveSessionId() === sessionId) onSubmitPrompt?.(startup.prompt);
+        const warning = formatSessionWarnings(warnings);
+        if (warning) onError(warning);
+      })
+      .catch((error) => {
+        if (!current()) return;
+        resumeAbort.current = null;
+        updateResumeListState({ kind: "error", message: errorMessage(error) });
+      });
+  };
   const handleCancelSession = useCallback(
     (sessionId: SessionId) => {
       if (!store.getSession(sessionId)) {
@@ -517,6 +557,7 @@ export function SessionsOverlay({
 
   const handleCloseSession = useCallback(
     (sessionId: SessionId) => {
+      if (savedLoad.current?.id === sessionId) cancelSavedLoad();
       onRemovePersistedSession?.(sessionId);
       if (!store.getSession(sessionId)) {
         return;
@@ -529,7 +570,7 @@ export function SessionsOverlay({
         onError(`Failed to close session: ${errorMessage(error)}`);
       });
     },
-    [client, store, onError, onRemovePersistedSession],
+    [client, store, onError, onRemovePersistedSession, cancelSavedLoad],
   );
 
   if (focus === "resume") {
@@ -541,9 +582,13 @@ export function SessionsOverlay({
           filter={resumeFilter}
           rows={rows}
           columns={columns}
+          onOrganize={(id, patch) => store.setSessionMetaBatch(id, patch)}
           onResume={handleResumeSession}
           onRetry={handleRetryPastSessions}
-          onClose={onClose}
+          onClose={() => {
+            resumeAbort.current?.abort();
+            onClose();
+          }}
         />
       </ThemeProvider>
     );
@@ -629,7 +674,10 @@ export function SessionsOverlay({
       onSelectedKeyChange={handleSelectedKeyChange}
       sessionPreviews={sessionPreviews}
       defaultSessionPreview={defaultSessionPreview}
-      onClose={onClose}
+      onClose={() => {
+        cancelSavedLoad();
+        onClose();
+      }}
     />
   );
 }

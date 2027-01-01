@@ -316,4 +316,7 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
   - Authenticated live verification passed 10 of 11 routes (including `headless-lifecycle` and `agy-probe`), leaving `orchestrator-eval` (`blocked_input` on `step5-todo-readme` and `step5-celsius-cli`) and terminal-specific manual checks in `docs/MANUAL-TESTS.html` tracked in `PENDING.md`.
 
 ## Next
+
+Checkpoint A reserves exact resume IDs even when only local metadata identifies an archived or excluded session. A pending picker load locks the selection until Esc or completion. In Agents, choosing another session, starting a new session, closing the pending row or leaving the view cancels later settings writes and activation. Exports follow transcript block order and mark gaps in retained tool output and diffs. Context estimates reuse completed counts while a reply streams.
+
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.

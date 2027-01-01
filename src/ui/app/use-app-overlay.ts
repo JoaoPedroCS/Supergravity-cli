@@ -292,6 +292,7 @@ export function useAppOverlayState({
 }
 
 export interface UseOverlayHandlersOptions {
+  isCurrentOverlay: (id: number) => boolean;
   closeOverlay: () => void;
   openDefaultModelPicker: () => void;
   reopenConfigSettings: () => void;
@@ -309,6 +310,7 @@ export interface UseOverlayHandlersOptions {
 }
 
 export function useOverlayHandlers({
+  isCurrentOverlay,
   closeOverlay,
   openDefaultModelPicker,
   reopenConfigSettings,
@@ -346,6 +348,8 @@ export function useOverlayHandlers({
       onCopyTarget: handleCopyTarget,
       onConfirmInit: submission.sendInitPrompt,
       onConfirmRestart: submission.restartBackend,
+      isCurrentOverlay,
+      onSubmitPrompt: submission.handleSubmitPrompt,
       onSessionlessSlash: submission.runSessionlessSlash,
       onSelectHelpItem: submission.handleRunPaletteCommand,
       onHistoryRecorded: bumpHistoryRevision,
@@ -374,6 +378,8 @@ export function useOverlayHandlers({
       handleQuoteToolView,
       submission.sendInitPrompt,
       submission.restartBackend,
+      isCurrentOverlay,
+      submission.handleSubmitPrompt,
       submission.runSessionlessSlash,
       submission.handleRunPaletteCommand,
       bumpHistoryRevision,

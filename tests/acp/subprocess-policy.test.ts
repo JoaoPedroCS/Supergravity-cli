@@ -8352,6 +8352,7 @@ describe.runIf(hasCommand("git"))("guardrails diff, receipts, and verify:live (0
     ]);
     expect(chatTranscriptAreaRoute.scenarios).toEqual(["pilot-screens", "pilot-screens-compact"]);
     for (const layoutFile of [
+      "src/ui/ResumePicker.tsx",
       "src/ui/QueuedPrompts.tsx",
       "src/ui/AskQuestionPicker.tsx",
       "src/ui/CopyPicker.tsx",

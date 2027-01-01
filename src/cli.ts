@@ -85,7 +85,7 @@ export function formatCliHelp(stateDir: string): string {
   return [
     "Supergravity - a terminal UI for Antigravity CLI (agy acp)",
     "",
-    "Usage: sgy [options]",
+    "Usage: sgy [options] [--] [prompt]",
     "       sgy doctor [options]",
     "",
     "Commands:",
@@ -95,6 +95,10 @@ export function formatCliHelp(stateDir: string): string {
     `  Antigravity CLI (agy) v${MINIMUM_AGY_VERSION} or newer on PATH, signed in with \`agy acp --login\``,
     "",
     "Options:",
+    "  -c, --continue                      Continue the newest session in this workspace",
+    "  -r, --resume [query]                Resume by ID or search, or open the picker",
+    "  --model <id> --effort <level> --mode <id>   Override session settings",
+    "  --                                  Treat the next argument as literal prompt text",
     "  --isolated, --process-per-session  Run each session in its own agy process",
     "  --debug                            Write a JSON-RPC debug log",
     "  --no-mouse                         Disable mouse reporting (native selection, PgUp/PgDn scroll)",
@@ -399,7 +403,6 @@ export async function main(
 
   const bootPromise = import("./engine/bootstrap.js").then(({ bootstrapEngine }) =>
     bootstrapEngine(flags, {
-      argv,
       env,
       launchDir,
       appVersion: getCliVersion(),
