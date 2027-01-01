@@ -618,11 +618,12 @@ const doctorHandler: SessionlessSlashHandler = (ctx, args) => {
     const entry: PendingDoctorRun = { promise: probe, token };
     pendingDoctorRuns.set(ctx.store, entry);
     pending = entry;
-    void probe.finally(() => {
+    const cleanup = () => {
       if (pendingDoctorRuns.get(ctx.store) === entry) {
         pendingDoctorRuns.delete(ctx.store);
       }
-    });
+    };
+    void probe.then(cleanup, cleanup);
   }
   const activeRun = pending;
   void activeRun.promise

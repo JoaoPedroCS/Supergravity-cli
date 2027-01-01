@@ -5977,64 +5977,83 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     it("runs /doctor in sessions and sessionless view, coalescing concurrent probes and dropping stale results", async () => {
       let resolveProbe!: (report: import("../../src/engine/doctor.js").DoctorReport) => void;
+      let rejectProbe!: (error: Error) => void;
       const runDoctor = vi.fn(
         () =>
-          new Promise<import("../../src/engine/doctor.js").DoctorReport>((resolve) => {
+          new Promise<import("../../src/engine/doctor.js").DoctorReport>((resolve, reject) => {
             resolveProbe = resolve;
+            rejectProbe = reject;
           }),
       );
-      const { server, store, client, instance } = await mountRealApp({}, { runDoctor });
-      const s1 = store.getActiveSessionId()!;
-      const s2 = await client.createSession(absPath("/workspace/app"));
-      await act(async () => {
-        store.setActiveSession(s1);
-      });
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const { server, store, client, instance } = await mountRealApp({}, { runDoctor });
+        const s1 = store.getActiveSessionId()!;
+        const s2 = await client.createSession(absPath("/workspace/app"));
+        await act(async () => {
+          store.setActiveSession(s1);
+        });
 
-      await typeAndSubmit(instance, "/doctor");
-      await typeAndSubmit(instance, "/doctor");
-      expect(runDoctor).toHaveBeenCalledTimes(1);
+        await typeAndSubmit(instance, "/doctor");
+        await typeAndSubmit(instance, "/doctor");
+        expect(runDoctor).toHaveBeenCalledTimes(1);
 
-      resolveProbe({
-        ok: true,
-        checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25 (auth not verified)" }],
-      });
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("Supergravity doctor — all required checks passed") && f.includes("v1.5.25"),
-      );
+        resolveProbe({
+          ok: true,
+          checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25 (auth not verified)" }],
+        });
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("Supergravity doctor — all required checks passed") && f.includes("v1.5.25"),
+        );
 
-      await typeAndSubmit(instance, "/doctor");
-      expect(runDoctor).toHaveBeenCalledTimes(2);
-      await act(async () => {
-        store.setActiveSession(s2);
-      });
-      resolveProbe({
-        ok: true,
-        checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "stale-result-marker" }],
-      });
-      await flushMicrotasks();
-      expect(store.getSession(s1)?.entries.some((e) => e.text.includes("stale-result-marker"))).toBe(false);
-      expect(store.getSession(s2)?.entries.some((e) => e.text.includes("stale-result-marker"))).toBe(false);
+        await typeAndSubmit(instance, "/doctor");
+        expect(runDoctor).toHaveBeenCalledTimes(2);
+        await act(async () => {
+          store.setActiveSession(s2);
+        });
+        resolveProbe({
+          ok: true,
+          checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "stale-result-marker" }],
+        });
+        await flushMicrotasks();
+        expect(store.getSession(s1)?.entries.some((e) => e.text.includes("stale-result-marker"))).toBe(false);
+        expect(store.getSession(s2)?.entries.some((e) => e.text.includes("stale-result-marker"))).toBe(false);
 
-      await act(async () => {
-        store.removeSession(s1);
-        store.removeSession(s2);
-      });
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("No active session"),
-      );
-      await typeAndSubmit(instance, "/doctor");
-      expect(runDoctor).toHaveBeenCalledTimes(3);
-      resolveProbe({
-        ok: true,
-        checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25-sessionless" }],
-      });
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("Doctor ok"),
-      );
-      expect(server.invariantErrors).toEqual([]);
+        await act(async () => {
+          store.removeSession(s1);
+          store.removeSession(s2);
+        });
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("No active session"),
+        );
+        await typeAndSubmit(instance, "/doctor");
+        expect(runDoctor).toHaveBeenCalledTimes(3);
+        resolveProbe({
+          ok: true,
+          checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25-sessionless" }],
+        });
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("Doctor ok"),
+        );
+
+        await typeAndSubmit(instance, "/doctor");
+        expect(runDoctor).toHaveBeenCalledTimes(4);
+        rejectProbe(new Error("probe exploded"));
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("Doctor failed: probe exploded"),
+        );
+        await flushMicrotasks();
+        expect(unhandled).toEqual([]);
+        expect(server.invariantErrors).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
     });
 
     it("exercises modal 1-9 hotkeys, Alt+1..9/0 session switching, and /view quote end-to-end", async () => {
