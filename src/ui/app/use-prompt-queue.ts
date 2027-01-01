@@ -64,9 +64,8 @@ export function usePromptQueue({
   const queuesRef = useRef<PromptQueues>(queues);
   const [pausedSessions, setPausedSessions] = useState<ReadonlySet<SessionId>>(() => new Set());
   const pausedRef = useRef<ReadonlySet<SessionId>>(pausedSessions);
-  const inFlightRef = useRef<Map<SessionId, number>>(new Map());
+  const inFlightRef = useRef<Map<SessionId, { flight: number; cleared: boolean }>>(new Map());
   const pendingForceSendRef = useRef<Map<SessionId, QueuedPrompt>>(new Map());
-  const clearGenRef = useRef<Map<SessionId, number>>(new Map());
   const nextIdRef = useRef(0);
   const nextFlightRef = useRef(0);
   const mountedRef = useRef(true);
@@ -104,7 +103,6 @@ export function usePromptQueue({
 
   const pruneClosedSession = useCallback(
     (sessionId: SessionId) => {
-      clearGenRef.current.set(sessionId, (clearGenRef.current.get(sessionId) ?? 0) + 1);
       pendingForceSendRef.current.delete(sessionId);
       inFlightRef.current.delete(sessionId);
       setPausedState(sessionId, false);
@@ -118,18 +116,22 @@ export function usePromptQueue({
   const dispatchPrompt = useCallback(
     (sessionId: SessionId, prompt: QueuedPrompt) => {
       const stamped: QueuedPrompt = prompt.id !== undefined ? prompt : { ...prompt, id: ++nextIdRef.current };
-      const gen = clearGenRef.current.get(sessionId) ?? 0;
       const flight = ++nextFlightRef.current;
-      inFlightRef.current.set(sessionId, flight);
+      inFlightRef.current.set(sessionId, { flight, cleared: false });
       void sendRef
         .current(sessionId, stamped)
         .catch(() => false)
         .then((ok) => {
-          if (inFlightRef.current.get(sessionId) === flight) {
-            inFlightRef.current.delete(sessionId);
+          const active = inFlightRef.current.get(sessionId);
+          if (active?.flight !== flight) {
+            return;
           }
-          if (!mountedRef.current) return;
-          if ((clearGenRef.current.get(sessionId) ?? 0) !== gen || !store.getSession(sessionId)) {
+          inFlightRef.current.delete(sessionId);
+          if (!mountedRef.current || !store.getSession(sessionId)) {
+            return;
+          }
+          if (active.cleared) {
+            flushRef.current();
             return;
           }
           if (!ok) {
@@ -278,7 +280,10 @@ export function usePromptQueue({
 
   const clear = useCallback(
     (sessionId: SessionId) => {
-      clearGenRef.current.set(sessionId, (clearGenRef.current.get(sessionId) ?? 0) + 1);
+      const active = inFlightRef.current.get(sessionId);
+      if (active) {
+        active.cleared = true;
+      }
       pendingForceSendRef.current.delete(sessionId);
       commit(sessionId, []);
     },

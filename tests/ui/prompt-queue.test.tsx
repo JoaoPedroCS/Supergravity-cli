@@ -651,8 +651,31 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     });
     await vi.waitFor(() => expect(q.store.getActiveSessionId()).toBe(b));
     await reopen(a);
+
+    // A new flight on the reopened session must not be disrupted when the closed session's stale flight rejects.
+    await q.submit("run-a3");
+    await q.expectSent("run-a3");
+    await q.submit("fresh-after-reopen");
+    await q.waitFrame(/1 queued/);
+    let resolveReopened!: () => void;
+    sendSpy.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveReopened = resolve;
+        }),
+    );
+    await q.finish(a);
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(3));
+
     await act(async () => {
       rejectStale(new Error("closed session failed"));
+    });
+    await flushMicrotasks();
+    expect(q.frame()).not.toContain("stale-in-flight");
+    expect(q.frame()).not.toMatch(/\d+ queued/);
+
+    await act(async () => {
+      resolveReopened();
     });
     await flushMicrotasks();
     expect(q.frame()).not.toContain("stale-in-flight");
