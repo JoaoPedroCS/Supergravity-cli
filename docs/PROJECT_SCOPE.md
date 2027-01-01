@@ -321,7 +321,7 @@ Checkpoint A reserves exact resume IDs even when only local metadata identifies 
 
 Checkpoint B pins `/diff` comparisons to a commit until refresh. Git actions reject file and directory collisions on either side of a rename. Writes hold the index lock. Discard checks out only the validated index entry. Switching sessions closes the diff. Split view needs 140 columns. Resizing preserves the selected hunk. Session paths only reflect recorded tool edits, so the filter can miss changes or include other edits to the same file. Hunk quotes append a new-side range to the active draft.
 
-`/review` drafts a visible prompt for all local changes, index changes or the configured upstream merge base. It forks when available. Only user submission sends the draft.
+`/review` drafts a visible prompt for all local changes, index changes or the configured upstream merge base. The staged scope reads only the index against HEAD or the empty tree. It forks when available. Only user submission sends the draft.
 
 Transcript tables wrap formatted text before rendering grid or card rows. Code blocks reset multiline highlighting at each fence. Only live tool starts receive timestamps. Timed rows share the animation clock, which switches to one-second updates when motion is disabled.
 

@@ -1078,6 +1078,27 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     expect(git(repo, "ls-files")).toBe("");
   });
 
+  it("reviews staged changes when working tree enumeration fails", async () => {
+    const repo = repoWith();
+    git(repo, "mv", "a.txt", "renamed");
+    const { reviewPrompt } = await import("../../src/ui/app/review-command.js");
+    const commands = await import("../../src/git/git-command.js");
+    const run = commands.runGit;
+    const spy = vi
+      .spyOn(commands, "runGit")
+      .mockImplementation((args, opts) =>
+        args.includes("status") || args.includes("diff-files")
+          ? Promise.resolve({ ok: false, reason: "too-large", stderr: "" })
+          : run(args, opts),
+      );
+    try {
+      await expect(reviewPrompt(repo, "staged")).resolves.toContain("a.txt → renamed");
+      await expect(reviewPrompt(repo, "uncommitted")).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("stages literal paths, unstages renames and discards only the unstaged side", async () => {
     const repo = repoWith({ "[x]": "first\n", "dir/file": "sibling", "dir/nested/file": "original" });
     const target = async (name: string, side: ChangedFile["side"]) => {

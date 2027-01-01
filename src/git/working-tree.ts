@@ -283,6 +283,11 @@ export async function readWorkingTreeStatus(
   try {
     const repo = await openRepository(folder, budgetMs);
     if ("kind" in repo) return repo;
+    if (side === "staged") {
+      const base = await stagedBase(repo);
+      if (typeof base !== "string") return { kind: "error", message: base.message };
+      return await compareIndex(repo, base, null);
+    }
     const status = await repo.git(
       ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=dirty"],
       STATUS_MAX_BYTES,
@@ -437,6 +442,55 @@ async function readUntracked(root: string, file: string): Promise<FileDiff> {
   }
 }
 
+async function compareIndex(repo: Repository, baseId: string, ref: string | null): Promise<WorkingTreeStatus> {
+  const compare = (format: string) =>
+    repo.git(
+      ["diff-index", ...(ref === null ? ["--cached"] : []), format, "-z", ...DIFF_ARGS, baseId, "--"],
+      STATUS_MAX_BYTES,
+    );
+  const [names, stats] = await Promise.all([compare("--name-status"), compare("--numstat")]);
+  if (!names.ok) return { kind: "error", message: names.message };
+  if (!stats.ok) return { kind: "error", message: stats.message };
+  const counts = parseNumstat(stats.stdout);
+  const fields = splitFields(names.stdout);
+  const files: ChangedFile[] = [];
+  for (let i = 0; i < fields.length; ) {
+    const kind = fields[i++]!.text[0]!;
+    const orig = kind === "R" || kind === "C" ? fields[i++] : undefined;
+    const file = fields[i++]!;
+    const exact = file.exact && (orig?.exact ?? true);
+    const count = counts.get(file.text);
+    if (exact && !count) continue;
+    files.push({
+      path: file.text,
+      kind,
+      side: ref === null ? "staged" : "unstaged",
+      added: null,
+      removed: null,
+      ...count,
+      ...named(exact),
+      ...(orig ? { origPath: orig.text } : {}),
+      ...(kind === "U" ? { conflict: "U" } : {}),
+    });
+  }
+  const filtered =
+    ref === null
+      ? new Set<string>()
+      : await filteredPaths(
+          repo,
+          files.map((f) => f.path),
+        );
+  for (const f of files) if (filtered.has(f.path)) f.filtered = true;
+  return {
+    kind: "repo",
+    root: repo.root,
+    branch: ref,
+    ...(ref === null ? {} : { baseId }),
+    files: files.slice(0, MAX_LISTED_FILES),
+    omitted: Math.max(0, files.length - MAX_LISTED_FILES),
+  };
+}
+
 export async function readRefDiffStatus(
   folder: string,
   ref: string,
@@ -448,46 +502,7 @@ export async function readRefDiffStatus(
     const resolved = await repo.git(["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], 1024);
     if (!resolved.ok) return { kind: "error", message: resolved.message };
     const baseId = resolved.stdout.toString().trim();
-    const compare = (format: string) =>
-      repo.git(["diff-index", format, "-z", ...DIFF_ARGS, baseId, "--"], STATUS_MAX_BYTES);
-    const [names, stats] = await Promise.all([compare("--name-status"), compare("--numstat")]);
-    if (!names.ok) return { kind: "error", message: names.message };
-    if (!stats.ok) return { kind: "error", message: stats.message };
-    const counts = parseNumstat(stats.stdout);
-    const fields = splitFields(names.stdout);
-    const files: ChangedFile[] = [];
-    for (let i = 0; i < fields.length; ) {
-      const kind = fields[i++]!.text[0]!;
-      const orig = kind === "R" || kind === "C" ? fields[i++] : undefined;
-      const file = fields[i++]!;
-      const exact = file.exact && (orig?.exact ?? true);
-      const count = counts.get(file.text);
-      if (exact && !count) continue;
-      files.push({
-        path: file.text,
-        kind,
-        side: "unstaged",
-        added: null,
-        removed: null,
-        ...count,
-        ...named(exact),
-        ...(orig ? { origPath: orig.text } : {}),
-        ...(kind === "U" ? { conflict: "U" } : {}),
-      });
-    }
-    const filtered = await filteredPaths(
-      repo,
-      files.map((f) => f.path),
-    );
-    for (const f of files) if (filtered.has(f.path)) f.filtered = true;
-    return {
-      kind: "repo",
-      root: repo.root,
-      branch: ref,
-      baseId,
-      files: files.slice(0, MAX_LISTED_FILES),
-      omitted: Math.max(0, files.length - MAX_LISTED_FILES),
-    };
+    return await compareIndex(repo, baseId, ref);
   } catch (error) {
     return { kind: "error", message: String(error) };
   }
