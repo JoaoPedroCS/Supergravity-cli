@@ -51,11 +51,13 @@ function resolveItemIndex(items: readonly QueuedPrompt[], index: number, expecte
 export function usePromptQueue({
   store,
   send,
+  validate,
   cancelTurn,
 }: {
   store: Pick<SessionStore, "getSession" | "subscribeBadges" | "subscribeActive"> &
     Partial<Pick<SessionStore, "subscribeTranscriptDrops">>;
   send: (sessionId: SessionId, prompt: QueuedPrompt) => Promise<boolean>;
+  validate?: (sessionId: SessionId, prompt: QueuedPrompt) => boolean;
   cancelTurn?: (sessionId: SessionId) => Promise<void> | void;
 }): PromptQueue {
   const [queues, setQueues] = useState<PromptQueues>(() => new Map());
@@ -70,6 +72,8 @@ export function usePromptQueue({
   const mountedRef = useRef(true);
   const sendRef = useRef(send);
   sendRef.current = send;
+  const validateRef = useRef(validate);
+  validateRef.current = validate;
   const cancelTurnRef = useRef(cancelTurn);
   cancelTurnRef.current = cancelTurn;
 
@@ -344,18 +348,10 @@ export function usePromptQueue({
     [],
   );
 
-  const forceSend = useCallback(
-    (sessionId: SessionId, prompt?: QueuedPrompt, alreadyCancelled = false): boolean => {
+  const forceSendTarget = useCallback(
+    (sessionId: SessionId, target: QueuedPrompt, alreadyCancelled: boolean): boolean => {
       const session = store.getSession(sessionId);
       if (!session) return false;
-
-      let target = prompt;
-      if (!target) {
-        const [head, ...rest] = queuesRef.current.get(sessionId) ?? [];
-        if (!head) return false;
-        target = head;
-        commit(sessionId, rest);
-      }
 
       const prior = pendingForceSendRef.current.get(sessionId);
       if (prior) {
@@ -378,6 +374,24 @@ export function usePromptQueue({
     [store, commit, dispatchPrompt, setPausedState],
   );
 
+  const forceSend = useCallback(
+    (sessionId: SessionId, prompt?: QueuedPrompt, alreadyCancelled = false): boolean => {
+      if (!store.getSession(sessionId)) return false;
+
+      const items = queuesRef.current.get(sessionId) ?? [];
+      const target = prompt ?? items[0];
+      if (!target) return false;
+      if (validateRef.current && !validateRef.current(sessionId, target)) {
+        return false;
+      }
+      if (!prompt) {
+        commit(sessionId, items.slice(1));
+      }
+      return forceSendTarget(sessionId, target, alreadyCancelled);
+    },
+    [store, commit, forceSendTarget],
+  );
+
   const forceSendAt = useCallback(
     (sessionId: SessionId, index: number, expected?: QueuedPrompt): boolean => {
       if (!store.getSession(sessionId)) return false;
@@ -385,10 +399,13 @@ export function usePromptQueue({
       const resolved = resolveItemIndex(items, index, expected);
       if (resolved === -1) return false;
       const target = items[resolved]!;
+      if (validateRef.current && !validateRef.current(sessionId, target)) {
+        return false;
+      }
       commit(sessionId, [...items.slice(0, resolved), ...items.slice(resolved + 1)]);
-      return forceSend(sessionId, target);
+      return forceSendTarget(sessionId, target, false);
     },
-    [store, commit, forceSend],
+    [store, commit, forceSendTarget],
   );
 
   return {

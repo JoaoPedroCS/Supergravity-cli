@@ -552,6 +552,21 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await setCommands([]);
     await vi.waitFor(() => expect(q.store.getSession(sessionId)?.availableCommands).toHaveLength(0));
 
+    // Force-sending a revoked command while a turn is running must reject before cancelling or removing the item.
+    await q.key(ALT_Q);
+    await q.waitFrame(/▎ › \/deslop/);
+    await q.key(CTRL_ENTER);
+    await flushMicrotasks();
+    await q.expectCancels(0);
+    await q.waitFrame(/no longer available/);
+    expect(q.frame()).toContain("1 queued");
+    expect(q.sent()).toEqual(prompts("first"));
+
+    await q.key(CTRL_ENTER);
+    await flushMicrotasks();
+    await q.expectCancels(0);
+    expect(q.frame()).toContain("1 queued");
+
     await q.finish();
     await q.waitFrame(/1 queued · paused/);
     expect(q.sent()).toEqual(prompts("first"));
@@ -560,12 +575,31 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.waitFrame(/▎ › \/deslop/);
     await q.key(CTRL_ENTER);
     await flushMicrotasks();
+    await q.expectCancels(0);
     await q.waitFrame(/1 queued · paused/);
     expect(q.sent()).toEqual(prompts("first"));
 
     await q.key(UP);
     await q.waitFrame(/> \/deslop/);
     expect(q.frame()).not.toMatch(/\d+ queued/);
+
+    // Revoking a skill while cancellation is in flight is still caught at dispatch time.
+    await q.key(CTRL_C);
+    await setCommands([{ name: "deslop", description: "Clean up code" }]);
+    await vi.waitFor(() => expect(q.store.getSession(sessionId)?.availableCommands).toHaveLength(1));
+    await q.submit("second");
+    await q.expectSent("second");
+    await q.submit("$deslop");
+    await q.waitFrame(/1 queued/);
+    await q.key(ALT_Q);
+    await q.waitFrame(/▎ › \/deslop/);
+    await q.key(CTRL_ENTER);
+    await q.expectCancels(1);
+    await setCommands([]);
+    await vi.waitFor(() => expect(q.store.getSession(sessionId)?.availableCommands).toHaveLength(0));
+    await q.finish(sessionId, "cancelled");
+    await q.waitFrame(/1 queued · paused/);
+    expect(q.sent()).toEqual(prompts("first", "second"));
   });
 
   it("prunes paused queues, pending force-sends, and in-flight generations when a session closes before reopening with the same ID", async () => {

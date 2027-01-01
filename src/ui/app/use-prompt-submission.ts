@@ -262,11 +262,11 @@ export function usePromptSubmission({
     [client, store, launchAutoCompact, onRestoreDraft, setBannerError],
   );
 
-  const sendQueuedPrompt = useCallback(
-    (sessionId: SessionId, prompt: QueuedPrompt): Promise<boolean> => {
+  const validateQueuedPrompt = useCallback(
+    (sessionId: SessionId, prompt: QueuedPrompt): boolean => {
       const session = store.getSession(sessionId);
       if (!session) {
-        return Promise.resolve(false);
+        return false;
       }
       const hasImages = (prompt.attachments?.images?.length ?? 0) > 0;
       const slash = parseSlashCommand(hasImages ? (prompt.attachments?.displayText ?? prompt.text) : prompt.text);
@@ -274,24 +274,35 @@ export function usePromptSubmission({
       const imageLedCommand = textSlash !== null && isAdvertisedCommand(textSlash.name, session.availableCommands);
       if ((slash !== null && hasImages) || imageLedCommand) {
         setBannerError("Images can't be attached to slash commands.");
-        return Promise.resolve(false);
+        return false;
       }
       if (slash !== null && hasLeadingQuotedSlash(prompt.snapshot)) {
         setBannerError(`Quoted text starts with /${slash.name} — recall to review before running`);
-        return Promise.resolve(false);
+        return false;
       }
       if (slash !== null && !isAdvertisedCommand(slash.name, session.availableCommands)) {
         setBannerError(`Command /${slash.name} is no longer available in this session`);
+        return false;
+      }
+      return true;
+    },
+    [store, setBannerError],
+  );
+
+  const sendQueuedPrompt = useCallback(
+    (sessionId: SessionId, prompt: QueuedPrompt): Promise<boolean> => {
+      if (!validateQueuedPrompt(sessionId, prompt)) {
         return Promise.resolve(false);
       }
       return sendPromptNow(sessionId, prompt.text, prompt.attachments, false);
     },
-    [store, sendPromptNow, setBannerError],
+    [validateQueuedPrompt, sendPromptNow],
   );
 
   const promptQueue = usePromptQueue({
     store,
     send: sendQueuedPrompt,
+    validate: validateQueuedPrompt,
     cancelTurn: useCallback(
       (sessionId) => {
         pendingCompactRef.current.delete(sessionId);
