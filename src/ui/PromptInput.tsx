@@ -52,7 +52,13 @@ import {
   type UndoEditKind,
   type UndoStack,
 } from "./prompt-undo.js";
-import { PromptWindow, promptInsets, promptBodyRows, promptPlaceholder } from "./prompt-window.js";
+import {
+  PromptHistorySearchBar,
+  PromptWindow,
+  promptBodyRows,
+  promptInsets,
+  promptPlaceholder,
+} from "./prompt-window.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { cellWidth, useTerminalSize } from "./text-layout.js";
 import { usePromptPaste } from "./use-prompt-paste.js";
@@ -63,9 +69,16 @@ import { useTheme } from "./theme.js";
 
 export type PromptPrefillResult = "prefilled" | "stashed_and_prefilled" | "declined_full";
 
+export interface PromptSubmission {
+  text: string;
+  attachments?: PromptAttachments;
+  snapshot: DraftSnapshot;
+  force: boolean;
+}
+
 export interface PromptInputHandle {
   clear(options?: { stash?: boolean }): boolean;
-  restore(draft: { text: string; images?: PromptImage[] }): boolean;
+  restore(draft: { text: string; images?: PromptImage[]; snapshot?: DraftSnapshot }): boolean;
   prefill(text: string): PromptPrefillResult;
   appendQuotedPaste(text: string): boolean;
   copySelection(): boolean;
@@ -77,6 +90,7 @@ export interface PendingDraft {
   sessionId?: SessionId;
   text: string;
   images?: PromptImage[];
+  snapshot?: DraftSnapshot;
 }
 
 export interface PromptChordController {
@@ -104,6 +118,7 @@ export interface PromptInputProps {
   onPendingDraftConsumed?: (id: number) => void;
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
   onForceSend?: (text: string, attachments?: PromptAttachments) => void;
+  onSubmitDraft?: (submission: PromptSubmission) => void;
   onSubmitEmpty?: () => void;
   onRecallQueued?: () => boolean;
   onFocusQueue?: () => boolean;
@@ -189,6 +204,7 @@ export const PromptInput = React.memo(function PromptInput({
   onPendingDraftConsumed,
   onSubmit,
   onForceSend,
+  onSubmitDraft,
   onSubmitEmpty,
   onRecallQueued,
   onFocusQueue,
@@ -449,7 +465,8 @@ export const PromptInput = React.memo(function PromptInput({
     },
     onCancel: (draft) => {
       historyNavRef.current = IDLE_HISTORY_NAV;
-      commitState({ ...EMPTY_STATE, ...draft });
+      const restored = restoreDraftSnapshot(draft);
+      commitState(restored, false, false, "separate", restored.literalInput);
     },
   });
   const historySearchRef = useRef(historySearch);
@@ -482,7 +499,7 @@ export const PromptInput = React.memo(function PromptInput({
       if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
       onSubmit(text);
     },
-    onSubmitState: (next) => dispatchWithAttachments(next, onSubmit),
+    onSubmitState: (next) => dispatchWithAttachments(next, onSubmit, false),
     slashFilter,
   });
   const dropdown = shell.active ? NO_DROPDOWN : promptDropdown;
@@ -498,7 +515,11 @@ export const PromptInput = React.memo(function PromptInput({
     const current = stateRef.current;
     if (!hasDraft && current.value.length === 0 && current.images.length === 0 && shell.yieldToPrompt()) {
       consumedDraftIdRef.current = pendingDraft.id;
-      resetInput(draftToState(pendingDraft.text, pendingDraft.images ?? []));
+      resetInput(
+        pendingDraft.snapshot
+          ? restoreDraftSnapshot(pendingDraft.snapshot)
+          : draftToState(pendingDraft.text, pendingDraft.images ?? []),
+      );
       onPendingDraftConsumed?.(pendingDraft.id);
     }
   }, [pendingDraft, sessionId, hasDraft, onPendingDraftConsumed, resetInput, shell.yieldToPrompt]);
@@ -534,7 +555,7 @@ export const PromptInput = React.memo(function PromptInput({
       if (current.value.length > 0 || current.images.length > 0 || !shell.yieldToPrompt()) {
         return false;
       }
-      resetInput(draftToState(draft.text, draft.images ?? []));
+      resetInput(draft.snapshot ? restoreDraftSnapshot(draft.snapshot) : draftToState(draft.text, draft.images ?? []));
       return true;
     },
     prefill: (text) => {
@@ -583,13 +604,18 @@ export const PromptInput = React.memo(function PromptInput({
   const dispatchWithAttachments = (
     current: InputState,
     handler: (text: string, attachments?: PromptAttachments) => void,
+    force: boolean,
   ): void => {
     const { text, images, displayText, imagesFirst } = collectAttachments(current);
+    const snapshot = snapshotFromState(current);
     if (stashRef.current?.ephemeral) stashRef.current = null;
     resetEditState();
     if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
-    if (images.length > 0) {
-      handler(text, { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) });
+    const attachments = images.length > 0 ? { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) } : undefined;
+    if (onSubmitDraft) {
+      onSubmitDraft({ text, ...(attachments ? { attachments } : {}), snapshot, force });
+    } else if (attachments) {
+      handler(text, attachments);
     } else {
       handler(text);
     }
@@ -612,7 +638,7 @@ export const PromptInput = React.memo(function PromptInput({
     if (current.value.length === 0 && current.images.length === 0) {
       onSubmitEmpty?.();
     } else if (current.value.trim().length > 0) {
-      dispatchWithAttachments(current, onSubmit);
+      dispatchWithAttachments(current, onSubmit, false);
     } else {
       resetInput(EMPTY_STATE);
     }
@@ -625,7 +651,7 @@ export const PromptInput = React.memo(function PromptInput({
     }
     const current = stateRef.current;
     if (current.value.trim().length > 0 || current.images.length > 0) {
-      dispatchWithAttachments(current, onForceSend);
+      dispatchWithAttachments(current, onForceSend, true);
     } else if (isTurnRunning || fromChord) {
       onForceSend("");
     }
@@ -770,13 +796,7 @@ export const PromptInput = React.memo(function PromptInput({
           const restored = restoreDraftSnapshot(applied.snapshot);
           commitStateInternal(restored, false, false, true, "none", restored.literalInput);
         },
-        openHistorySearch: () =>
-          historySearch.open({
-            value: current.value,
-            cursor: current.cursor,
-            images: current.images,
-            pastes: current.pastes,
-          }),
+        openHistorySearch: () => historySearch.open(snapshotFromState(current)),
         dropdownEscape: dropdown.handleEscape,
         dropdownTab: dropdown.handleTab,
         dropdownArrow: dropdown.handleArrow,
@@ -899,27 +919,12 @@ export const PromptInput = React.memo(function PromptInput({
   return (
     <Box flexDirection="column" flexShrink={0} width={columns}>
       {historySearchBar ? (
-        <Box flexShrink={0} paddingX={1}>
-          <Text wrap="truncate">
-            <Text color={caretColor} bold>
-              {historySearchBar.headBeforeCursor}
-              {historySearchBar.headAtCursor ? <Text inverse>{historySearchBar.headAtCursor}</Text> : null}
-              {historySearchBar.headAfterCursor}
-            </Text>
-            <Text color={historySearch.match !== null ? undefined : semantic.textMuted}>
-              {historySearchBar.previewSegments.map((segment, index) =>
-                segment.matched ? (
-                  <Text key={index} bold>
-                    {segment.text}
-                  </Text>
-                ) : (
-                  segment.text
-                ),
-              )}
-              {historySearchBar.suffix}
-            </Text>
-          </Text>
-        </Box>
+        <PromptHistorySearchBar
+          bar={historySearchBar}
+          caretColor={caretColor}
+          matched={historySearch.match !== null}
+          mutedColor={semantic.textMuted}
+        />
       ) : (
         <PromptDropdown
           items={dropdown.items}

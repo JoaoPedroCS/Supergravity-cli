@@ -185,7 +185,7 @@ export function usePromptController({
   const chrome = localConfig.chrome;
   const fileIcons = localConfig.fileIcons;
   const { pendingDraft, clearPendingDraft, handleCopySelection } = promptWiring;
-  const { handleSubmitPrompt, handleCancelTurn, handleOpenHelp } = submission;
+  const { handleSubmitPrompt, handleSubmitDraft, handleCancelTurn, handleOpenHelp } = submission;
   const { historyEntries } = promptWiring;
 
   const sharedPromptProps = useMemo<MainPromptSharedProps>(
@@ -204,6 +204,7 @@ export function usePromptController({
       sessionKey: promptSessionKey,
       fileIcons,
       onSubmit: handleSubmitPrompt,
+      onSubmitDraft: handleSubmitDraft,
       onCancel: handleCancelTurn,
       onOpenSwitcher: handleOpenSwitcher,
       onOpenHelp: handleOpenHelp,
@@ -230,6 +231,7 @@ export function usePromptController({
       promptSessionKey,
       fileIcons,
       handleSubmitPrompt,
+      handleSubmitDraft,
       handleCancelTurn,
       handleOpenSwitcher,
       handleOpenHelp,

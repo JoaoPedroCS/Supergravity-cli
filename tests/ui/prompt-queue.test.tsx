@@ -645,6 +645,60 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.frame()).toContain("q1");
     expect(q.frame()).not.toContain("paused");
   });
+  it("preserves pasted literal $ text across queue recall, queue edit, and failed-send restoration", async () => {
+    const q = await mount();
+    const sessionId = q.ids[0]!;
+    await act(async () => {
+      q.server.children[0]!.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "deslop", description: "Clean up code" }],
+        },
+      });
+    });
+    await vi.waitFor(() => expect(q.store.getSession(sessionId)?.availableCommands).toHaveLength(1));
+
+    // 1. Failed send restoration preserves literalInput
+    const failOnce = vi.spyOn(q.client, "sendPrompt").mockRejectedValueOnce(new Error("offline"));
+    await q.key("\u001b[200~$deslop\u001b[201~");
+    await q.waitFrame(/> \$deslop/);
+    await q.key("\r");
+    await vi.waitFor(() => expect(failOnce).toHaveBeenCalledTimes(1));
+    await q.waitFrame(/> \$deslop/);
+    expect(q.frame()).not.toContain("Clean up code");
+    failOnce.mockRestore();
+    await q.key("\r");
+    await q.expectSent("$deslop");
+
+    // 2. Queueing while busy then recalling with ↑ preserves literalInput
+    await q.key("\u001b[200~$deslop\u001b[201~");
+    await q.waitFrame(/> \$deslop/);
+    await q.key("\r");
+    await q.waitFrame(/1 queued/);
+    await q.key(UP);
+    await q.waitFrame(/> \$deslop/);
+    expect(q.frame()).not.toContain("Clean up code");
+
+    // 3. Re-queueing + second item -> queue focus -> 'e' edit preserves literalInput
+    await q.key("\r");
+    await q.waitFrame(/1 queued/);
+    await q.submit("second");
+    await q.waitFrame(/2 queued/);
+    await q.key(ALT_Q);
+    await q.waitFrame(/▎ › second/);
+    await q.key(UP);
+    await q.waitFrame(/▎ › \$deslop/);
+    await q.key("e");
+    await q.waitFrame(/> \$deslop/);
+    expect(q.frame()).not.toContain("Clean up code");
+
+    await q.finish();
+    await q.expectSent("second");
+    await q.finish();
+    await q.key("\r");
+    await q.expectSent("$deslop");
+  });
 });
 
 describe("prompt queue title", () => {

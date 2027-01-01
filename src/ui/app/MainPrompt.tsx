@@ -3,7 +3,13 @@ import type { SessionId } from "../../domain/ids.js";
 import type { ClipboardContent } from "../../input/clipboard.js";
 import type { Chrome, FileIconMode } from "../../store/local-config.js";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../../types/acp.js";
-import { type PendingDraft, type PromptChordController, PromptInput, type PromptInputHandle } from "../PromptInput.js";
+import {
+  type PendingDraft,
+  type PromptChordController,
+  PromptInput,
+  type PromptInputHandle,
+  type PromptSubmission,
+} from "../PromptInput.js";
 import type { DraftBinding, DraftSnapshot } from "../prompt-editing.js";
 import type { SessionSwitchRequest } from "../prompt-key-router.js";
 import type { EditDraft } from "../use-external-editor.js";
@@ -24,6 +30,7 @@ export interface MainPromptSharedProps {
   sessionKey: string;
   fileIcons: FileIconMode;
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
+  onSubmitDraft?: (submission: PromptSubmission) => void;
   onCancel: () => void;
   onOpenSwitcher: () => void;
   onOpenHelp: () => void;
@@ -113,6 +120,7 @@ export function MainPrompt({
       sessionKey={shared.sessionKey}
       fileIcons={shared.fileIcons}
       onSubmit={shared.onSubmit}
+      {...(shared.onSubmitDraft ? { onSubmitDraft: shared.onSubmitDraft } : {})}
       {...(onForceSend ? { onForceSend } : {})}
       {...(onSubmitEmpty ? { onSubmitEmpty } : {})}
       {...(onRecallQueued ? { onRecallQueued } : {})}

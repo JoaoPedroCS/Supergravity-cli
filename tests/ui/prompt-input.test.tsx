@@ -3238,6 +3238,19 @@ describe("PromptInput $ skills picker and placeholder hints", () => {
     await h.press("\r");
     expect(h.submits()).toEqual([["$deslop"], ["$deslop"], ["$deslop"]]);
 
+    // Cancelling Ctrl+R history search (Ctrl+G and Esc) preserves pasted literal-input intent
+    await h.press(paste("$deslop"), CTRL_R, CTRL_G);
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["$deslop"]);
+
+    await h.press(paste("$deslop"), CTRL_R, ESC);
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["$deslop"]);
+
     // Transient Esc dismissal on typed $deslop is NOT preserved across session switch
     await h.press("$deslop");
     expect(h.frame()).toContain("Clean up code");

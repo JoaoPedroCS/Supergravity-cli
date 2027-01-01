@@ -3,11 +3,13 @@ import type { SessionId } from "../../domain/ids.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { isSessionBusy } from "../../store/session-transitions.js";
 import type { PromptAttachments, SessionStatus } from "../../types/acp.js";
+import type { DraftSnapshot } from "../prompt-editing.js";
 
 export interface QueuedPrompt {
   readonly id?: number;
   text: string;
   attachments?: PromptAttachments;
+  snapshot?: DraftSnapshot;
 }
 
 export type PromptQueues = ReadonlyMap<SessionId, readonly QueuedPrompt[]>;

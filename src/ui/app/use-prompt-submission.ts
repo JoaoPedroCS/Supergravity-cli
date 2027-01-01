@@ -18,7 +18,8 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import type { ClipboardTextWriter } from "../copy-targets.js";
 import type { NewSessionDefaults } from "../new-session.js";
-import type { PromptInputHandle } from "../PromptInput.js";
+import type { PromptInputHandle, PromptSubmission } from "../PromptInput.js";
+import type { DraftSnapshot } from "../prompt-editing.js";
 import type { ScopedPendingDraft } from "./use-prompt-wiring.js";
 import {
   formatCompactFeedback,
@@ -86,6 +87,7 @@ export interface PromptSubmissionActions {
   restartBackend: () => void;
   handleSubmitPrompt: (text: string, attachments?: PromptAttachments) => void;
   handleForceSend: (text: string, attachments?: PromptAttachments) => void;
+  handleSubmitDraft: (submission: PromptSubmission) => void;
   handleSubmitEmpty: () => void;
   handleRecallQueued: () => boolean;
   handleFocusQueue: () => boolean;
@@ -200,6 +202,7 @@ export function usePromptSubmission({
       text: string,
       attachments: PromptAttachments | undefined,
       restoreOnFail: boolean,
+      snapshot?: DraftSnapshot,
     ): Promise<boolean> => {
       const isCompact = (attachments?.images?.length ?? 0) === 0 && parseSlashCommand(text)?.name === "compact";
       const pendingCompactEntry = isCompact ? { before: store.getSession(sessionId)?.contextUsage ?? null } : null;
@@ -235,6 +238,7 @@ export function usePromptSubmission({
               sessionId,
               text: attachments?.displayText ?? text,
               ...(attachments?.images ? { images: attachments.images } : {}),
+              ...(snapshot ? { snapshot } : {}),
             });
             setBannerError(`Failed to send prompt: ${errorMessage(error)}`);
           } else {
@@ -348,7 +352,7 @@ export function usePromptSubmission({
   );
 
   const dispatchUserPrompt = useCallback(
-    (text: string, attachments: PromptAttachments | undefined, force: boolean) => {
+    (text: string, attachments: PromptAttachments | undefined, force: boolean, snapshot?: DraftSnapshot) => {
       const session = store.getActiveSession();
       const sessionId = session?.sessionId ?? null;
       const interrupt = force ? interruptRef.current : null;
@@ -407,9 +411,10 @@ export function usePromptSubmission({
         }
       }
 
-      const prompt = {
+      const prompt: QueuedPrompt = {
         text,
         ...(attachments ? { attachments } : {}),
+        ...(snapshot ? { snapshot } : {}),
       };
       recordPromptHistory(localHistoryStore, text, session.cwd || launchFolder, onHistoryRecorded);
       if (force) {
@@ -422,7 +427,7 @@ export function usePromptSubmission({
         }
         return;
       }
-      void sendPromptNow(sessionId, text, attachments, true);
+      void sendPromptNow(sessionId, text, attachments, true, snapshot);
     },
     [
       store,
@@ -453,6 +458,13 @@ export function usePromptSubmission({
     [dispatchUserPrompt],
   );
 
+  const handleSubmitDraft = useCallback(
+    (submission: PromptSubmission) => {
+      dispatchUserPrompt(submission.text, submission.attachments, submission.force, submission.snapshot);
+    },
+    [dispatchUserPrompt],
+  );
+
   const handleSubmitEmpty = useCallback(() => {
     const sessionId = store.getActiveSession()?.sessionId;
     if (sessionId) promptQueue.resume(sessionId);
@@ -471,6 +483,7 @@ export function usePromptSubmission({
     const restored = promptInputRef.current?.restore({
       text: only.attachments?.displayText ?? only.text,
       ...(only.attachments?.images ? { images: only.attachments.images } : {}),
+      ...(only.snapshot ? { snapshot: only.snapshot } : {}),
     });
     if (!restored) return false;
     promptQueue.removeAt(sessionId, 0, only);
@@ -504,6 +517,7 @@ export function usePromptSubmission({
       const restored = promptInputRef.current?.restore({
         text: liveItem.attachments?.displayText ?? liveItem.text,
         ...(liveItem.attachments?.images ? { images: liveItem.attachments.images } : {}),
+        ...(liveItem.snapshot ? { snapshot: liveItem.snapshot } : {}),
       });
       if (!restored) {
         onBlurQueue?.();
@@ -695,6 +709,7 @@ export function usePromptSubmission({
     restartBackend,
     handleSubmitPrompt,
     handleForceSend,
+    handleSubmitDraft,
     handleSubmitEmpty,
     handleRecallQueued,
     handleFocusQueue,
