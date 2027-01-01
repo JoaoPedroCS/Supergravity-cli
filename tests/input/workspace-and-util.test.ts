@@ -268,6 +268,8 @@ describe("filterWorkspaceEntries", () => {
 
     const emptyTop = filterWorkspaceEntries(manySame, "", 3, { dirtyPaths: dirty });
     expect(emptyTop[0]?.path).toBe("pkg/dir-35/item.ts");
+    expect(filterWorkspaceEntries(manySame, "", 0, { dirtyPaths: dirty })).toEqual([]);
+    expect(filterWorkspaceEntries(manySame, "item", 0, { dirtyPaths: dirty })).toEqual([]);
 
     const normalized = normalizeDirtyPathsForWorkspace(
       "/repo",

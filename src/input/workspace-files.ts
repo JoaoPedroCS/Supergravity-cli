@@ -210,6 +210,9 @@ export function filterWorkspaceEntries(
   limit?: number,
   options?: WorkspaceFilterOptions,
 ): WorkspaceEntry[] {
+  if (limit !== undefined && limit <= 0) {
+    return [];
+  }
   const dirtyPaths = options?.dirtyPaths;
   const hasDirty = dirtyPaths !== undefined && dirtyPaths.size > 0;
   const normalizedQuery = normalizeMentionQuery(query);
