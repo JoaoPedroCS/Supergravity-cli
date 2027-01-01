@@ -397,7 +397,8 @@ export const PromptInput = React.memo(function PromptInput({
   const disarmChord = chord.disarm;
   const mountedSessionInitRef = useRef(false);
   const prevSessionKeyRef = useRef(sessionKey);
-  const sessionSwitchPendingRef = useRef<string | null>(null);
+  const sessionSwitchTokenRef = useRef(0);
+  const sessionSwitchPendingRef = useRef<number | null>(null);
   const syncSessionSlot = useCallback(
     (nextSessionKey: string | undefined, nextBinding: DraftBinding | undefined): void => {
       const previousKey = prevSessionKeyRef.current;
@@ -406,7 +407,6 @@ export const PromptInput = React.memo(function PromptInput({
         prevSessionKeyRef.current = nextSessionKey;
         return;
       }
-      sessionSwitchPendingRef.current = null;
       prevSessionKeyRef.current = nextSessionKey;
       activeSlotKeyRef.current = nextSlotKey;
       resetEditState();
@@ -663,6 +663,9 @@ export const PromptInput = React.memo(function PromptInput({
       if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
         return;
       }
+      if (sessionSwitchPendingRef.current !== null) {
+        return;
+      }
       const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
       if (historySearchRef.current.isActive()) {
         if (chunk.includes("\u001b[27;5;13~")) {
@@ -698,10 +701,10 @@ export const PromptInput = React.memo(function PromptInput({
       if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
         return;
       }
-      syncSessionSlotRef.current();
-      if (sessionSwitchPendingRef.current !== null && sessionSwitchPendingRef.current === (sessionKey ?? "")) {
+      if (sessionSwitchPendingRef.current !== null) {
         return;
       }
+      syncSessionSlotRef.current();
       const current = stateRef.current;
       if (key.eventType === "release" || isEnterReleaseSequence(input)) {
         return;
@@ -796,7 +799,13 @@ export const PromptInput = React.memo(function PromptInput({
           ? {
               onSwitchSession,
               onSessionSwitched: () => {
-                sessionSwitchPendingRef.current = sessionKey ?? "";
+                const token = ++sessionSwitchTokenRef.current;
+                sessionSwitchPendingRef.current = token;
+                queueMicrotask(() => {
+                  if (sessionSwitchPendingRef.current === token) {
+                    sessionSwitchPendingRef.current = null;
+                  }
+                });
               },
             }
           : {}),
@@ -815,10 +824,10 @@ export const PromptInput = React.memo(function PromptInput({
       if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
         return;
       }
-      syncSessionSlotRef.current();
-      if (sessionSwitchPendingRef.current !== null && sessionSwitchPendingRef.current === (sessionKey ?? "")) {
+      if (sessionSwitchPendingRef.current !== null) {
         return;
       }
+      syncSessionSlotRef.current();
       chord.disarm();
       if (shell.isActive()) {
         shell.memory.kill.current = breakKillState(shell.memory.kill.current);

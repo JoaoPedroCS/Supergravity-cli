@@ -894,11 +894,27 @@ describe("direct session switching and jump-to-attention (real <App />)", () => 
     expect(store.getActiveSessionId()).toBe(s1.sessionId);
 
     await act(async () => {
-      tty.stdin.write("\u001b2\r");
+      tty.stdin.write("\u001b2");
     });
     await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta"));
+    await typeUntil(tty, "beta draft", (f) => f.includes("> beta draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b1");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b2\r");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && f.includes("> beta draft"));
     expect(store.getActiveSessionId()).toBe(s2.sessionId);
     expect(client.sendPrompt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.stdin.write("\u0015");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && !f.includes("beta draft"));
 
     await act(async () => {
       store.upsertSession({ ...store.getSession(s1.sessionId)!, status: "waiting_input" });
