@@ -27,7 +27,7 @@ import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { readFileDiff, readWorkingTreeStatus, type ChangedFile, type FileDiff } from "../../src/git/working-tree.js";
 import { fuzzyFilter, fuzzyMatch, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
-import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
+import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import {
@@ -658,6 +658,18 @@ describe("suggestWorkspaceDirectories", () => {
     expect(top).toEqual(["real"]);
   });
 
+  it("returns empty suggestions when a nested directory is missing or readdir fails", async () => {
+    const ws = makeTempDir("sgy-adddir-err-");
+    fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+    await expect(suggestWorkspaceDirectories(ws, "missing/")).resolves.toEqual([]);
+    const readdirSpy = vi.spyOn(fs.promises, "readdir").mockRejectedValueOnce(new Error("EACCES"));
+    try {
+      await expect(suggestWorkspaceDirectories(ws, "src/")).resolves.toEqual([]);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
   it.runIf(isPosix)(
     "formats special directory names so every candidate resolves to the exact directory and excludes unrepresentable names",
     async () => {
@@ -697,6 +709,26 @@ describe("suggestWorkspaceDirectories", () => {
       expect(resolvedPaths.has(fakeHome)).toBe(false);
     },
   );
+
+  it("handles explicit quotes, quote flipping, trailing slashes, and Windows path rules in add-dir helpers", () => {
+    expect(formatAddDirArg("~", { trailingSlash: true })).toEqual({ text: "./~/", cursorOffset: 4 });
+    expect(formatAddDirArg('has "quote"', { quote: '"', trailingSlash: true })).toEqual({
+      text: "'has \"quote\"/'",
+      cursorOffset: 13,
+    });
+    expect(formatAddDirArg("has 'quote'", { quote: "'", trailingSlash: false })).toEqual({
+      text: "\"has 'quote'\"",
+      cursorOffset: 13,
+    });
+    withPlatform("win32", () => {
+      expect(resolveUserPath("~\\docs", "C:\\ws")).toContain("docs");
+      expect(resolveUserPath("sub", () => "/fallback")).toContain("sub");
+      expect(unquoteAddDirQuery("dir\\ name").query).toBe("dir name");
+      expect(unquoteAddDirQuery('"open').query).toBe("open");
+      expect(parseAddDirArg("dir\\ name")).toBe("dir name");
+      expect(formatAddDirArg("a\\b\\", { trailingSlash: true })).toEqual({ text: "a\\b\\", cursorOffset: 4 });
+    });
+  });
 });
 
 describe("readWorkspaceFileLineCount", () => {
