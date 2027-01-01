@@ -173,6 +173,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
     destructive: true,
   },
   { name: "logout", description: "Log out of agy (asks first)" },
+  { name: "doctor", description: "Check agy, git, clipboard, editor, state dir, and terminal" },
   { name: "init", description: "Inspect the repo and write or update AGENTS.md" },
   {
     name: "remote-control",

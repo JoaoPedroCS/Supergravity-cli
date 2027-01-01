@@ -2,6 +2,7 @@ import type React from "react";
 import { useCallback, useMemo } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl } from "../../acp/remote-control.js";
+import type { DoctorReport } from "../../engine/doctor.js";
 import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
 import type { ClipboardContent } from "../../input/clipboard.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
@@ -60,6 +61,7 @@ export interface PromptControllerOptions {
   scrollbackIo: ScrollbackTerminalIo | undefined;
   editText: EditDraft | undefined;
   localCommandDeps: LocalCommandDeps | undefined;
+  runDoctor?: (() => Promise<DoctorReport>) | undefined;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
   draftBinding: DraftBinding;
   promptStash: React.RefObject<DraftSnapshot | null>;
@@ -103,6 +105,7 @@ export function usePromptController({
   scrollbackIo,
   editText,
   localCommandDeps,
+  runDoctor,
   promptInputRef,
   draftBinding,
   promptStash,
@@ -152,6 +155,7 @@ export function usePromptController({
     onAutoCompactApplied,
     writeClipboardText,
     openScrollback,
+    runDoctor,
     setOverlay,
     setBannerError,
     toggleQuota,

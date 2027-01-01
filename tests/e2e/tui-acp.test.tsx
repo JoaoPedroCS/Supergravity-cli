@@ -5951,5 +5951,154 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       });
       expect(server.invariantErrors).toEqual([]);
     });
+
+    it("runs /doctor in sessions and sessionless view, coalescing concurrent probes and dropping stale results", async () => {
+      let resolveProbe!: (report: import("../../src/engine/doctor.js").DoctorReport) => void;
+      const runDoctor = vi.fn(
+        () =>
+          new Promise<import("../../src/engine/doctor.js").DoctorReport>((resolve) => {
+            resolveProbe = resolve;
+          }),
+      );
+      const { server, store, client, instance } = await mountRealApp({}, { runDoctor });
+      const s1 = store.getActiveSessionId()!;
+      const s2 = await client.createSession(absPath("/workspace/app"));
+      await act(async () => {
+        store.setActiveSession(s1);
+      });
+
+      await typeAndSubmit(instance, "/doctor");
+      await typeAndSubmit(instance, "/doctor");
+      expect(runDoctor).toHaveBeenCalledTimes(1);
+
+      resolveProbe({
+        ok: true,
+        checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25 (auth not verified)" }],
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Supergravity doctor — all required checks passed") && f.includes("v1.5.25"),
+      );
+
+      await typeAndSubmit(instance, "/doctor");
+      expect(runDoctor).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        store.setActiveSession(s2);
+      });
+      resolveProbe({
+        ok: true,
+        checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "stale-result-marker" }],
+      });
+      await flushMicrotasks();
+      expect(store.getSession(s1)?.entries.some((e) => e.text.includes("stale-result-marker"))).toBe(false);
+      expect(store.getSession(s2)?.entries.some((e) => e.text.includes("stale-result-marker"))).toBe(false);
+
+      await act(async () => {
+        store.removeSession(s1);
+        store.removeSession(s2);
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("No active session"),
+      );
+      await typeAndSubmit(instance, "/doctor");
+      expect(runDoctor).toHaveBeenCalledTimes(3);
+      resolveProbe({
+        ok: true,
+        checks: [{ id: "agy", label: "agy", required: true, status: "ok", detail: "v1.5.25-sessionless" }],
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Doctor ok"),
+      );
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("exercises modal 1-9 hotkeys, Alt+1..9/0 session switching, and /view quote end-to-end", async () => {
+      const { server, store, client, instance } = await mountRealApp({
+        onSessionPrompt: (msg, child) => {
+          const sessionId = (msg.params as { sessionId: string }).sessionId;
+          child.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-quote",
+              title: "echo hello",
+              kind: "execute",
+              status: "completed",
+              rawInput: { CommandLine: "echo hello" },
+              rawOutput: { output: "quoted-line-1\nquoted-line-2\n", exit_code: 0 },
+            },
+          });
+          child.notify("session/update", {
+            sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      });
+      const s1 = store.getActiveSessionId()!;
+      const s2 = await client.createSession(absPath("/workspace/app"));
+      store.setSessionLocalTitle(s1, "First");
+      store.setSessionLocalTitle(s2, "Second");
+      await act(async () => {
+        store.setActiveSession(s1);
+      });
+
+      await typeAndSubmit(instance, "run tool");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Done."),
+      );
+      await typeAndSubmit(instance, "/view");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("call 1/1 · completed") && f.includes("quoted-line-1"),
+      );
+      await writeKeys(instance, ["a"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("[Pasted "),
+      );
+
+      await writeKeys(instance, ["\u001b2"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Second") && !f.includes("[Pasted "),
+      );
+      await writeKeys(instance, ["\u001b0"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("First") && f.includes("[Pasted "),
+      );
+
+      server.children[0]!.requestClient("perm-hotkey", "session/request_permission", {
+        sessionId: s1,
+        toolCall: { toolCallId: "tc-p", title: "Approve hotkey", name: "run_command" },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
+        ],
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Approve hotkey") && f.includes("1. Allow once"),
+      );
+      await writeKeys(instance, ["\u001b[B"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("❯ 1. Allow once"),
+      );
+      await waitForFast(
+        async () => {
+          await writeKeys(instance, ["2"]);
+          expect(server.clientResponses.find((r) => r.id === "perm-hotkey")?.result).toEqual({
+            outcome: { outcome: "selected", optionId: "reject_once" },
+          });
+        },
+        { interval: 300, timeout: 5_000 },
+      );
+      expect(server.invariantErrors).toEqual([]);
+    });
   });
 });

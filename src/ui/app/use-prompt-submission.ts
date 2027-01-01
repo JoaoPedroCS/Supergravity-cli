@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl } from "../../acp/remote-control.js";
+import type { DoctorReport } from "../../engine/doctor.js";
 import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
 import { type ParsedAutoCompactOverride, parseAutoCompactOverride } from "../../store/auto-compact.js";
 import {
@@ -61,6 +62,7 @@ export interface PromptSubmissionDeps {
   onAutoCompactApplied?: (next: ParsedAutoCompactOverride | null) => void;
   writeClipboardText?: ClipboardTextWriter | undefined;
   openScrollback?: ((text: string) => void) | undefined;
+  runDoctor?: (() => Promise<DoctorReport>) | undefined;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   setBannerError: (message: string | null) => void;
   toggleQuota: (enabled: boolean) => void;
@@ -114,6 +116,7 @@ export function usePromptSubmission({
   onAutoCompactApplied,
   writeClipboardText,
   openScrollback,
+  runDoctor,
   setOverlay,
   setBannerError,
   toggleQuota,
@@ -285,6 +288,7 @@ export function usePromptSubmission({
       showStatusNotice,
       ...(writeClipboardText ? { writeClipboardText } : {}),
       ...(openScrollback ? { openScrollback } : {}),
+      ...(runDoctor ? { runDoctor } : {}),
       newSessionDefaults: newSessionDefaultsRef.current,
       sendInitPrompt,
       restartBackend,
@@ -309,6 +313,7 @@ export function usePromptSubmission({
       showStatusNotice,
       writeClipboardText,
       openScrollback,
+      runDoctor,
       newSessionDefaultsRef,
       sendInitPrompt,
       restartBackend,

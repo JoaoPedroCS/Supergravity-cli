@@ -300,6 +300,7 @@ export function useAppController(props: AppProps) {
     scrollbackIo: props.scrollbackIo,
     editText: props.editText,
     localCommandDeps: props.localCommandDeps,
+    runDoctor: props.runDoctor,
     promptInputRef,
     draftBinding,
     promptStash,

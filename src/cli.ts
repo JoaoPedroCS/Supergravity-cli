@@ -12,6 +12,7 @@ import { formatStartupError } from "./acp/startup-errors.js";
 import type { LaunchFolders, resolveWorkspaceRoot, WorkspaceLookupOptions } from "./acp/workspace.js";
 import { formatArgumentErrors, parseCliFlags, resolveCwdArg, type CliFlags } from "./cli-args.js";
 import type { EngineClient, EngineTeardown } from "./engine/bootstrap.js";
+import type { runDoctor } from "./engine/doctor.js";
 import { releaseActiveEditor } from "./input/external-editor.js";
 import { stopAllLocalCommands } from "./input/local-shell.js";
 import { preloadProductionReact } from "./react-runtime.js";
@@ -31,6 +32,7 @@ export { INK_RENDER_OPTIONS, parseCliFlags, type CliFlags };
 
 export interface MainDeps {
   checkAgyAvailability?: typeof checkAgyAvailability;
+  runDoctor?: typeof runDoctor;
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
   resolveLaunchFolders?: (dir: string, options?: WorkspaceLookupOptions) => Promise<LaunchFolders>;
   createClient?: (options: ConstructorParameters<typeof AcpClient>[0]) => EngineClient;
@@ -84,6 +86,10 @@ export function formatCliHelp(stateDir: string): string {
     "Supergravity - a terminal UI for Antigravity CLI (agy acp)",
     "",
     "Usage: sgy [options]",
+    "       sgy doctor [options]",
+    "",
+    "Commands:",
+    "  doctor                             Check agy, git, clipboard, editor, state dir, and terminal",
     "",
     "Requires:",
     `  Antigravity CLI (agy) v${MINIMUM_AGY_VERSION} or newer on PATH, signed in with \`agy acp --login\``,
@@ -174,6 +180,24 @@ export async function main(
   }
   if (flags.version) {
     outStream.write(`sgy ${getCliVersion()}\n`);
+    return;
+  }
+  if (flags.doctor) {
+    const { formatDoctorReport, runDoctor: defaultRunDoctor } = await import("./engine/doctor.js");
+    let doctorCwd: string | undefined = cwdFolder;
+    if (doctorCwd === undefined) {
+      try {
+        doctorCwd = process.cwd();
+      } catch {
+        doctorCwd = undefined;
+      }
+    }
+    const run = deps.runDoctor ?? defaultRunDoctor;
+    const report = await run({ env, ...(doctorCwd ? { cwd: doctorCwd } : {}) });
+    outStream.write(`${formatDoctorReport(report)}\n`);
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
     return;
   }
   const inStream = deps.stdin ?? process.stdin;

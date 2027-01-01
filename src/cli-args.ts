@@ -4,6 +4,7 @@ import { stripTerminalControls } from "./util/terminal-text.js";
 import { resolveUserPath } from "./util/workspace-path.js";
 
 export interface CliFlags {
+  doctor: boolean;
   isolated: boolean;
   debug: boolean;
   noMouse: boolean;
@@ -27,6 +28,7 @@ const BOOLEAN_FLAGS = new Set([
 
 export function parseCliFlags(argv: string[]): CliFlags {
   const flags: CliFlags = {
+    doctor: false,
     isolated: false,
     debug: false,
     noMouse: false,
@@ -47,7 +49,9 @@ export function parseCliFlags(argv: string[]): CliFlags {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (arg === "--cwd") {
+    if (i === 0 && arg === "doctor") {
+      flags.doctor = true;
+    } else if (arg === "--cwd") {
       const next = argv[i + 1];
       if (next === undefined || next.startsWith("-")) {
         cwdCount += 1;

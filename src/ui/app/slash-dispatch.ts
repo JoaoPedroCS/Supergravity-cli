@@ -4,6 +4,7 @@ import type { QuotaManager } from "../../acp/quota.js";
 import { isValidInstanceName, type RemoteControl, type RemoteControlStatus } from "../../acp/remote-control.js";
 import { parseAbsolutePath, type AbsolutePath, type SessionId, type WorkspaceRoot } from "../../domain/ids.js";
 import { baseModelId, isOrchestratorModel, isValidEffortLevel, VALID_EFFORT_LEVELS } from "../../domain/models.js";
+import { type DoctorReport, formatDoctorReport, formatDoctorSummary, runDoctor } from "../../engine/doctor.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
 import {
   type ChatDetail,
@@ -50,6 +51,7 @@ export interface SlashContext {
   showStatusNotice(message: string): void;
   writeClipboardText?: ClipboardTextWriter;
   openScrollback?: (text: string) => void;
+  runDoctor?: () => Promise<DoctorReport>;
   newSessionDefaults?: NewSessionDefaults | null;
   sendInitPrompt(): void;
   restartBackend(): void;
@@ -586,8 +588,77 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
 };
 
 export const DIFF_USAGE = "Usage: /diff (takes no arguments)";
+export const DOCTOR_USAGE = "Usage: /doctor (takes no arguments)";
 export const VIEW_USAGE = "Usage: /view (the newest tool call with hidden content; [ and ] move between calls)";
 export const SCROLLBACK_USAGE = "Usage: /scrollback (takes no arguments)";
+
+interface PendingDoctorRun {
+  promise: Promise<DoctorReport>;
+  token: number;
+}
+
+const pendingDoctorRuns = new WeakMap<SessionStore, PendingDoctorRun>();
+let nextDoctorToken = 0;
+
+const doctorHandler: SessionlessSlashHandler = (ctx, args) => {
+  if (args.trim().length > 0) {
+    ctx.setBannerError(DOCTOR_USAGE);
+    return;
+  }
+  ctx.setBannerError(null);
+  const initiatingSessionId = ctx.session?.sessionId ?? null;
+  nextDoctorToken += 1;
+  const token = nextDoctorToken;
+  let pending = pendingDoctorRuns.get(ctx.store);
+  if (pending) {
+    pending.token = token;
+  } else {
+    const cwd = ctx.session?.cwd || ctx.launchFolder || ctx.workspaceRoot;
+    const probe = ctx.runDoctor ? ctx.runDoctor() : runDoctor({ cwd });
+    const entry: PendingDoctorRun = { promise: probe, token };
+    pendingDoctorRuns.set(ctx.store, entry);
+    pending = entry;
+    void probe.finally(() => {
+      if (pendingDoctorRuns.get(ctx.store) === entry) {
+        pendingDoctorRuns.delete(ctx.store);
+      }
+    });
+  }
+  const activeRun = pending;
+  void activeRun.promise
+    .then((report) => {
+      if (activeRun.token !== token) {
+        return;
+      }
+      if (initiatingSessionId !== null) {
+        if (!ctx.store.getSession(initiatingSessionId) || ctx.store.getActiveSessionId() !== initiatingSessionId) {
+          return;
+        }
+        ctx.store.appendSystemMessage(initiatingSessionId, formatDoctorReport(report));
+        return;
+      }
+      if (ctx.store.getActiveSessionId() !== null) {
+        return;
+      }
+      if (report.ok) {
+        ctx.showStatusNotice(formatDoctorSummary(report));
+      } else {
+        ctx.setBannerError(formatDoctorSummary(report));
+      }
+    })
+    .catch((error) => {
+      if (activeRun.token !== token) {
+        return;
+      }
+      const stillTarget =
+        initiatingSessionId !== null
+          ? ctx.store.getActiveSessionId() === initiatingSessionId
+          : ctx.store.getActiveSessionId() === null;
+      if (stillTarget) {
+        ctx.setBannerError(`Doctor failed: ${errorMessage(error)}`);
+      }
+    });
+};
 
 const scrollbackHandler: SlashHandler = (ctx, args) => {
   if (args.trim().length > 0) {
@@ -648,6 +719,7 @@ const SESSIONLESS_HANDLERS: Readonly<Record<string, SessionlessSlashHandler>> = 
   resume: openResumeOverlay,
   restart: restartHandler,
   logout: logoutHandler,
+  doctor: doctorHandler,
   "remote-control": remoteControlHandler,
 };
 

@@ -4,6 +4,7 @@ import type { AcpClient } from "../acp/client.js";
 import type { AbsolutePath, WorkspaceRoot } from "../domain/ids.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
+import type { DoctorReport } from "../engine/doctor.js";
 import type { ClipboardContent } from "../input/clipboard.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { LocalConfigStore } from "../store/local-config.js";
@@ -72,6 +73,7 @@ export interface AppProps {
   scrollbackIo?: ScrollbackTerminalIo;
   editText?: EditDraft;
   localCommandDeps?: LocalCommandDeps;
+  runDoctor?: () => Promise<DoctorReport>;
   detectedBackground?: ThemeBackground;
 }
 
