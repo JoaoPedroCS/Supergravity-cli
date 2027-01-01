@@ -1012,17 +1012,24 @@ describe("direct session switching and jump-to-attention (real <App />)", () => 
     await act(async () => {
       tty.stdin.write("\u001b[D");
     });
-    await waitForFrame(tty.getLastFrame, (f) => f.includes("Agents"));
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Agents") && f.includes("Alpha"));
+    const isAlphaSelected = () =>
+      tty
+        .getLastFrame()
+        .split("\n")
+        .some((line) => line.includes("›") && line.includes("Alpha"));
+    for (let step = 0; step < 5 && !isAlphaSelected(); step += 1) {
+      await act(async () => {
+        tty.stdin.write("\u001b[B");
+      });
+      await flushMicrotasks();
+    }
+    expect(isAlphaSelected()).toBe(true);
     await act(async () => {
       tty.stdin.write("\r");
     });
-    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Agents") || f.includes("Alpha"));
-    if (store.getActiveSessionId() !== s1.sessionId) {
-      await act(async () => {
-        store.setActiveSession(s1.sessionId);
-      });
-    }
-    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha"));
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Agents") && f.includes("Alpha"));
+    expect(store.getActiveSessionId()).toBe(s1.sessionId);
     await act(async () => {
       tty.stdin.write("\u001b0");
     });
