@@ -3815,6 +3815,56 @@ describe("help overlay", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     await tty.unmount();
   });
+
+  it("keeps a visible result row in compact 4-row budgets and blocks Enter when no result row fits", async () => {
+    const onSelectCompact = vi.fn();
+    const compactTty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "foox", description: "Run foox" }],
+        columns: 100,
+        maxHeightRows: 4,
+        onClose: vi.fn(),
+        onSelectItem: onSelectCompact,
+      }),
+      { columns: 100, rows: 9 },
+    );
+    await act(async () => {
+      compactTty.stdin.write("foox");
+    });
+    const compactFrame = await waitForFrame(
+      compactTty.getLastFrame,
+      (f) => f.includes("Search: foox") && f.includes("/foox"),
+    );
+    expect(compactFrame.trimEnd().split("\n").length).toBeLessThanOrEqual(4);
+    await act(async () => {
+      compactTty.stdin.write("\r");
+    });
+    expect(onSelectCompact).toHaveBeenCalledTimes(1);
+    expect(onSelectCompact).toHaveBeenCalledWith(expect.objectContaining({ id: "/foox" }));
+    await compactTty.unmount();
+
+    const onSelectTiny = vi.fn();
+    const tinyTty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "foox", description: "Run foox" }],
+        columns: 100,
+        maxHeightRows: 2,
+        onClose: vi.fn(),
+        onSelectItem: onSelectTiny,
+      }),
+      { columns: 100, rows: 6 },
+    );
+    await act(async () => {
+      tinyTty.stdin.write("foox");
+    });
+    const tinyFrame = await waitForFrame(tinyTty.getLastFrame, (f) => f.includes("Search: foox"));
+    expect(tinyFrame).not.toContain("/foox");
+    await act(async () => {
+      tinyTty.stdin.write("\r");
+    });
+    expect(onSelectTiny).not.toHaveBeenCalled();
+    await tinyTty.unmount();
+  });
 });
 
 describe("list navigation keys", () => {
@@ -4317,7 +4367,7 @@ describe("permission modal in short terminals", () => {
 });
 
 describe("HelpOverlay height", () => {
-  for (const budget of [5, 6, 8]) {
+  for (const budget of [3, 4, 5, 6, 8]) {
     it(`renders at most ${budget} rows when given ${budget}`, () => {
       const { lastFrame } = render(
         <HelpOverlay availableCommands={[]} columns={80} maxHeightRows={budget} onClose={() => {}} />,

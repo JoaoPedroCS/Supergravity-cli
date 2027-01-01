@@ -100,8 +100,9 @@ export function HelpOverlay({
   const query = queryInput.value;
   const filteredItems = useMemo(() => filterHelpItems(items, query), [items, query]);
 
-  const showSpacer = maxHeightRows >= SPACER_MIN_ROWS;
-  const fixedRows = showSpacer ? 5 : 4;
+  const condensed = maxHeightRows < 5;
+  const showSpacer = !condensed && maxHeightRows >= SPACER_MIN_ROWS;
+  const fixedRows = condensed ? 2 : showSpacer ? 5 : 4;
   const bodyBudget = Math.max(0, maxHeightRows - fixedRows);
   const pageSize = Math.max(1, bodyBudget - 2);
 
@@ -112,6 +113,7 @@ export function HelpOverlay({
     listen: false,
     resetKey: query,
     onSelect: (index) => {
+      if (bodyBudget <= 0) return;
       const chosen = filteredItems[index];
       if (chosen?.command) {
         onSelectItem?.(chosen);
@@ -154,6 +156,9 @@ export function HelpOverlay({
       return;
     }
     if (key.return) {
+      if (bodyBudget <= 0) {
+        return;
+      }
       const liveQuery = queryInput.readValue();
       const liveItems = liveQuery === query ? filteredItems : filterHelpItems(items, liveQuery);
       if (liveItems.length > 0) {
@@ -184,7 +189,7 @@ export function HelpOverlay({
     }
   });
 
-  const maxQueryWidth = Math.max(1, columns - CHROME_COLUMNS - 8);
+  const maxQueryWidth = Math.max(1, columns - (condensed ? 2 : CHROME_COLUMNS) - 8);
   const queryFits = cellWidth(query) <= maxQueryWidth;
   const visibleSlice = filteredItems.slice(fitted.start, fitted.end);
   const above = fitted.start;
@@ -211,7 +216,13 @@ export function HelpOverlay({
   }
 
   return (
-    <PickerFrame title="Help · Command Palette" hint={HELP_HINTS} columns={columns} showSpacer={showSpacer}>
+    <PickerFrame
+      title="Help · Command Palette"
+      hint={HELP_HINTS}
+      columns={columns}
+      condensed={condensed}
+      showSpacer={showSpacer}
+    >
       <Text wrap="truncate">
         <Text dimColor>Search: </Text>
         {query.length > 0 ? (
