@@ -696,7 +696,7 @@ describe("suggestWorkspaceDirectories", () => {
       vi.stubEnv("HOME", fakeHome);
       vi.stubEnv("USERPROFILE", fakeHome);
 
-      for (const name of ["src\x07", "SRC", "src"]) fs.mkdirSync(path.join(ws, name, "child"), { recursive: true });
+      for (const name of ["src\x07", "src"]) fs.mkdirSync(path.join(ws, name, "child"), { recursive: true });
       await expect(suggestWorkspaceDirectories(ws, "src", { limit: 1 })).resolves.toEqual(["src"]);
       const suggested = await suggestWorkspaceDirectories(ws, "");
       expect(suggested).not.toContain("src\x07");
@@ -725,6 +725,25 @@ describe("suggestWorkspaceDirectories", () => {
       expect(resolvedPaths.has(fakeHome)).toBe(false);
     },
   );
+
+  it("ranks exact-case directory matches ahead of case-insensitive siblings across all filesystems", async () => {
+    const ws = makeTempDir("sgy-adddir-case-");
+    const makeDirent = (name: string) =>
+      ({
+        name,
+        isDirectory: () => true,
+        isSymbolicLink: () => false,
+      }) as fs.Dirent;
+    const readdirSpy = vi
+      .spyOn(fs.promises, "readdir")
+      .mockResolvedValue([makeDirent("SRC"), makeDirent("src"), makeDirent("src-extra")] as never);
+    try {
+      await expect(suggestWorkspaceDirectories(ws, "src", { limit: 1 })).resolves.toEqual(["src"]);
+      await expect(suggestWorkspaceDirectories(ws, "SRC", { limit: 1 })).resolves.toEqual(["SRC"]);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
 
   it("handles explicit quotes, quote flipping, trailing slashes, and Windows path rules in add-dir helpers", () => {
     expect(formatAddDirArg("~", { trailingSlash: true })).toEqual({ text: "./~/", cursorOffset: 4 });
