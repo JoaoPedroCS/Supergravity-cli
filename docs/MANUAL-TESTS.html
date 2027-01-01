@@ -90,6 +90,9 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <li><label><input type="checkbox"> <b>Keys:</b> <code>Ctrl+Shift+C</code> in kitty, WezTerm, foot, Ghostty.</label></li>
 <li><label><input type="checkbox"> <b>Mouse:</b> wheel, click, drag, <code>Shift</code>+drag in each terminal.</label></li>
 <li><label><input type="checkbox"> <b>Resize tearing:</b> fast resize → no half-drawn frames.</label></li>
+<li><label><input type="checkbox"> <b>Tab title and progress bar (OSC 0/2, OSC 9;4):</b> run a turn in a terminal that supports OSC 9;4 (kitty, Ghostty, WezTerm, Konsole, iTerm2, Windows Terminal) → tab title updates across idle, running and waiting states, and the progress indicator clears on idle, <code>Ctrl+Z</code> suspend/resume and exit.</label>
+<pre>Run the shell command sleep 5 and reply OK.</pre></li>
+<li><label><input type="checkbox"> <b>Undo and direct session keys:</b> test <code>Ctrl+_</code> / <code>Alt+Z</code> / <code>Alt+Shift+Z</code> undo/redo in the prompt and <code>Alt+1</code>–<code>Alt+9</code>, <code>Alt+0</code>, <code>Alt+A</code> with two open sessions → undo restores deleted text, switching preserves each draft, and note terminals where <code>Ctrl+_</code> or <code>Alt</code> keys are intercepted or compose characters.</label></li>
 </ul>
 
 <h2 id="editors">Edit in an external editor</h2>
@@ -208,6 +211,9 @@ h2 { scroll-margin-top: 3em; } nav { display: flex; flex-wrap: wrap; gap: .3em 1
 <li><label><input type="checkbox"> <b>SSH copy:</b> <code>/copy</code> over SSH → pastes locally.</label></li>
 <li><label><input type="checkbox"> <b>Idle <code>Ctrl+L</code> and <code>/scrollback</code> in tmux:</b> press <code>Ctrl+L</code> while idle (pane repaints whole), then run <code>/scrollback</code>, verify primary scrollback content, and press <code>q</code> → returns cleanly without typing <code>q</code> into the prompt.</label>
 <pre>/scrollback</pre></li>
+<li><label><input type="checkbox"> <b>tmux notification passthrough:</b> enable passthrough, open two sessions and trigger a permission request in the background session → the outer terminal receives the OSC 9 notification or bell without printing escape sequences (repeat with <code>allow-passthrough off</code> to confirm clean fallback).</label>
+<pre>tmux set -g allow-passthrough on</pre>
+<pre>Run the shell command pwd and report the result.</pre></li>
 </ul>
 
 <h2 id="suspend">Suspend, resume and close the terminal</h2>
