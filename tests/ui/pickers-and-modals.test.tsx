@@ -1316,6 +1316,53 @@ describe("shared picker primitives", () => {
     expect(onCancel).toHaveBeenCalledTimes(outcome === "cancel" ? 1 : 0);
   });
 
+  it("ConfirmPrompt ignores bracketed paste and Kitty release/repeat/Super/Hyper and resets on instance change", async () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const prompt = await mount(
+      React.createElement(ConfirmPrompt, {
+        title: "Restart agy?",
+        confirmLabel: "Restart",
+        focusConfirm: true,
+        instanceKey: 1,
+        onConfirm,
+        onCancel,
+      }),
+      [onConfirm, onCancel],
+    );
+    await prompt.run(
+      { sees: ["Restart agy?"] },
+      "\u001b[200~y\u001b[201~",
+      "\u001b[200~n\u001b[201~",
+      "\u001b[121;1:3u",
+      "\u001b[121;1:2u",
+      "\u001b[121;9u",
+      "\u001b[121;17u",
+      "\u001b[13;1:3u",
+      "\u001b[13;1:2u",
+      "\u001b[13;9u",
+      "\u001b[13;17u",
+    );
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    await prompt.run("\u001b[121u\u001b[121u");
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    await prompt.rerender(
+      React.createElement(ConfirmPrompt, {
+        title: "Restart agy?",
+        confirmLabel: "Restart",
+        focusConfirm: true,
+        instanceKey: 2,
+        onConfirm,
+        onCancel,
+      }),
+    );
+    await prompt.run("n");
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
   it("windowed lists ignore keys while inactive; groupRuns groups adjacent runs only", async () => {
     const onSelect = vi.fn();
     const onCancel = vi.fn();
@@ -3864,6 +3911,42 @@ describe("help overlay", () => {
     });
     expect(onSelectTiny).not.toHaveBeenCalled();
     await tinyTty.unmount();
+  });
+
+  it("discards bracketed paste and filters Kitty Super/Hyper keys in HelpOverlay", async () => {
+    const onClose = vi.fn();
+    const onSelectItem = vi.fn();
+    const tty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "foox", description: "Run foox" }],
+        columns: 100,
+        maxHeightRows: 12,
+        instanceKey: 1,
+        onClose,
+        onSelectItem,
+      }),
+      { columns: 100, rows: 16 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Help · Command Palette"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b[200~?\u001b[201~");
+      tty.stdin.write("\u001b[200~foox\r\u001b[201~");
+      tty.stdin.write("\u001b[63;9u");
+      tty.stdin.write("\u001b[63;17u");
+      tty.stdin.write("\u001b[13;9u");
+      tty.stdin.write("\u001b[13;17u");
+    });
+    await flushMicrotasks();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSelectItem).not.toHaveBeenCalled();
+    expect(tty.getLastFrame()).not.toContain("Search: foox");
+
+    await act(async () => {
+      tty.stdin.write("?");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await tty.unmount();
   });
 });
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useInput } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import { isOrchestratorModel } from "../domain/models.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { AvailableModel, AvailableThoughtLevel, SessionState } from "../types/acp.js";
@@ -299,7 +299,7 @@ export function ModelPicker({
     return `${plannerLabel} → ${builderLabel}`;
   }, [canConfigureCustom, orchestratorConfig, session.modelId, nonOrchestratorModels, models]);
 
-  useInput(
+  useSafeInput(
     (_input, key) => {
       if (view === "custom_orchestrator") {
         return;
@@ -337,7 +337,7 @@ export function ModelPicker({
         });
       }
     },
-    { isActive: !confirmState },
+    { isActive: !confirmState, onPaste: "ignore", allowRepeat: true },
   );
 
   const confirmTitle = useMemo(() => {

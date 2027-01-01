@@ -2413,6 +2413,198 @@ describe("policy static checks over src/", () => {
     expect(findUncheckedBrandCasts(files)).toEqual([]);
   });
 
+  const INPUT_ADAPTER_REL = "ui/input-adapter.ts";
+  const RAW_STDIN_UI_ALLOWLIST = new Set([
+    INPUT_ADAPTER_REL,
+    "ui/mouse-events.ts",
+    "ui/scrollback.ts",
+    "ui/use-external-editor.ts",
+    "ui/terminal-background.ts",
+  ]);
+  const BANNED_INK_INPUT_HOOKS = new Set(["useInput", "usePaste"]);
+  const STDIN_LISTENER_METHODS = new Set(["on", "addListener", "once", "prependListener", "prependOnceListener"]);
+
+  function memberPropName(node: Node, computed: boolean): string | null {
+    if (!computed && node.type === "Identifier") return node.name;
+    if (computed && node.type === "StringLiteral") return node.value;
+    return null;
+  }
+
+  function isStdinReceiver(node: Node): boolean {
+    let current = node;
+    while (
+      current.type === "ParenthesizedExpression" ||
+      current.type === "TSAsExpression" ||
+      current.type === "TSNonNullExpression" ||
+      current.type === "TSSatisfiesExpression"
+    ) {
+      current = current.expression;
+    }
+    if (current.type === "Identifier") {
+      return /(?:^stdin$|stdin$)/i.test(current.name);
+    }
+    if (current.type === "MemberExpression" || current.type === "OptionalMemberExpression") {
+      const prop = memberPropName(current.property, current.computed);
+      return prop !== null && /(?:^stdin$|stdin$)/i.test(prop);
+    }
+    return false;
+  }
+
+  function staticStringArg(node: Node | undefined): string | null {
+    if (!node) return null;
+    if (node.type === "StringLiteral") return node.value;
+    if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+      return node.quasis[0]?.value.cooked ?? node.quasis[0]?.value.raw ?? null;
+    }
+    return null;
+  }
+
+  function findDirectInputAdapterBypasses(entries: ReadonlyArray<{ rel: string; text: string }>): string[] {
+    const violations: string[] = [];
+    for (const { rel, text } of entries) {
+      const ast = parse(text, {
+        sourceType: "module",
+        plugins: rel.endsWith(".tsx") || rel.endsWith(".jsx") ? ["typescript", "jsx"] : ["typescript"],
+      });
+
+      if (rel !== INPUT_ADAPTER_REL) {
+        const inkNamespaces = new Set<string>();
+        traverseFast(ast, (node) => {
+          if (node.type === "ImportDeclaration" && node.source.value === "ink" && node.importKind !== "type") {
+            for (const spec of node.specifiers) {
+              if (spec.type === "ImportSpecifier" && spec.importKind !== "type") {
+                const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+                if (BANNED_INK_INPUT_HOOKS.has(imported)) {
+                  violations.push(`${rel} -> direct ${imported} import from "ink"`);
+                }
+              } else if (spec.type === "ImportNamespaceSpecifier") {
+                inkNamespaces.add(spec.local.name);
+              }
+            }
+          } else if (
+            node.type === "ExportNamedDeclaration" &&
+            node.source?.value === "ink" &&
+            node.exportKind !== "type"
+          ) {
+            for (const spec of node.specifiers) {
+              if (spec.type === "ExportSpecifier" && spec.exportKind !== "type") {
+                const local = spec.local.name;
+                if (BANNED_INK_INPUT_HOOKS.has(local)) {
+                  violations.push(`${rel} -> direct ${local} re-export from "ink"`);
+                }
+              }
+            }
+          } else if (
+            (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
+            node.object.type === "Identifier" &&
+            inkNamespaces.has(node.object.name)
+          ) {
+            const prop = memberPropName(node.property, node.computed);
+            if (prop && BANNED_INK_INPUT_HOOKS.has(prop)) {
+              violations.push(`${rel} -> direct ${node.object.name}.${prop} access from "ink"`);
+            }
+          }
+        });
+      }
+
+      if (rel.startsWith("ui/") && !RAW_STDIN_UI_ALLOWLIST.has(rel)) {
+        traverseFast(ast, (node) => {
+          if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return;
+          const callee = node.callee;
+          if (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression") return;
+          const prop = memberPropName(callee.property, callee.computed);
+          if (!prop || !STDIN_LISTENER_METHODS.has(prop)) return;
+          if (!isStdinReceiver(callee.object)) return;
+          if (staticStringArg(node.arguments[0]) === "data") {
+            violations.push(`${rel} -> direct stdin.${prop}("data") listener`);
+          }
+        });
+      }
+    }
+    return violations;
+  }
+
+  it("bans direct Ink useInput/usePaste and raw stdin data listeners outside src/ui/input-adapter.ts", () => {
+    expect(findDirectInputAdapterBypasses(files)).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    entries: Array<{ rel: string; text: string }>;
+    expected: string[];
+  }>([
+    {
+      name: "rejects direct useInput/usePaste imports, aliases, re-exports, namespace reads, and raw stdin data listeners in ui/",
+      entries: [
+        {
+          rel: "ui/BadModal.tsx",
+          text: [
+            'import { Box, useInput, usePaste as paste } from "ink";',
+            "export function BadModal() { useInput(() => {}); paste(() => {}); return <Box />; }",
+          ].join("\n"),
+        },
+        {
+          rel: "ui/BadNs.ts",
+          text: [
+            'import * as Ink from "ink";',
+            'export { useInput } from "ink";',
+            "export const hook = Ink.usePaste;",
+          ].join("\n"),
+        },
+        {
+          rel: "ui/BadRaw.ts",
+          text: [
+            "export function attach(stdin: NodeJS.ReadableStream, io: { stdin: NodeJS.ReadableStream }) {",
+            '  stdin.on("data", () => {});',
+            '  stdin.addListener("data", () => {});',
+            "  io.stdin?.on?.(`data`, () => {});",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      expected: [
+        'ui/BadModal.tsx -> direct useInput import from "ink"',
+        'ui/BadModal.tsx -> direct usePaste import from "ink"',
+        'ui/BadNs.ts -> direct useInput re-export from "ink"',
+        'ui/BadNs.ts -> direct Ink.usePaste access from "ink"',
+        'ui/BadRaw.ts -> direct stdin.on("data") listener',
+        'ui/BadRaw.ts -> direct stdin.addListener("data") listener',
+        'ui/BadRaw.ts -> direct stdin.on("data") listener',
+      ],
+    },
+    {
+      name: "allows input-adapter.ts, allowlisted terminal-IO files, type-only Key imports, and non-data listeners",
+      entries: [
+        {
+          rel: "ui/input-adapter.ts",
+          text: [
+            'import { useInput, usePaste, useStdin } from "ink";',
+            'export function ok() { const { stdin } = useStdin(); stdin.on("data", () => {}); useInput(() => {}); usePaste(() => {}); }',
+          ].join("\n"),
+        },
+        {
+          rel: "ui/mouse-events.ts",
+          text: 'export function sub(stdin: NodeJS.EventEmitter) { stdin.on("data", () => {}); }',
+        },
+        {
+          rel: "ui/GoodModal.tsx",
+          text: [
+            'import { Box, type Key } from "ink";',
+            'import { useSafeInput } from "./input-adapter.js";',
+            'export function GoodModal(stdin: NodeJS.ReadableStream) { stdin.on("end", () => {}); useSafeInput((_i, _k: Key) => {}, { onPaste: "ignore" }); return <Box />; }',
+          ].join("\n"),
+        },
+        {
+          rel: "acp/mcp-shim.ts",
+          text: 'export function shim(io: { stdin: NodeJS.ReadableStream }) { io.stdin.on("data", () => {}); }',
+        },
+      ],
+      expected: [],
+    },
+  ])("input adapter policy: $name", ({ entries, expected }) => {
+    expect(findDirectInputAdapterBypasses(entries)).toEqual(expected);
+  });
+
   it.each<{
     name: string;
     entries: Array<{ rel: string; text: string }>;

@@ -1,5 +1,6 @@
 import React from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import { useShowHints } from "./hint-preference.js";
 import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
@@ -279,39 +280,42 @@ export function CustomOrchestratorView({
     );
   };
 
-  useInput((input, key) => {
-    if (key.escape) {
-      onBack();
-      return;
-    }
-    if (key.upArrow || key.downArrow) {
-      setDraft((current) => ({ ...current, row: current.row === 0 ? 1 : 0 }));
-      return;
-    }
-    if (key.tab) {
-      setDraft((current) => ({
-        ...current,
-        column: current.column === "model" ? "effort" : "model",
-      }));
-      return;
-    }
-    if (key.leftArrow || key.rightArrow) {
-      const delta: -1 | 1 = key.leftArrow ? -1 : 1;
-      setDraft((current) => (current.column === "model" ? cycleModel(current, delta) : cycleEffort(current, delta)));
-      return;
-    }
-    if (!key.ctrl && !key.meta && (input === "[" || input === "]")) {
-      setDraft((current) => cycleEffort(current, input === "[" ? -1 : 1));
-      return;
-    }
-    if (key.return) {
-      apply(defaultOnly);
-      return;
-    }
-    if (!defaultOnly && !key.ctrl && !key.meta && /^[sd]$/i.test(input)) {
-      apply(true);
-    }
-  });
+  useSafeInput(
+    (input, key) => {
+      if (key.escape) {
+        onBack();
+        return;
+      }
+      if (key.upArrow || key.downArrow) {
+        setDraft((current) => ({ ...current, row: current.row === 0 ? 1 : 0 }));
+        return;
+      }
+      if (key.tab) {
+        setDraft((current) => ({
+          ...current,
+          column: current.column === "model" ? "effort" : "model",
+        }));
+        return;
+      }
+      if (key.leftArrow || key.rightArrow) {
+        const delta: -1 | 1 = key.leftArrow ? -1 : 1;
+        setDraft((current) => (current.column === "model" ? cycleModel(current, delta) : cycleEffort(current, delta)));
+        return;
+      }
+      if (!key.ctrl && !key.meta && (input === "[" || input === "]")) {
+        setDraft((current) => cycleEffort(current, input === "[" ? -1 : 1));
+        return;
+      }
+      if (key.return && key.eventType !== "repeat") {
+        apply(defaultOnly);
+        return;
+      }
+      if (!defaultOnly && !key.ctrl && !key.meta && key.eventType !== "repeat" && /^[sd]$/i.test(input)) {
+        apply(true);
+      }
+    },
+    { onPaste: "ignore", allowRepeat: true },
+  );
 
   const plannerName = collapseWhitespace(resolveModelDisplayName(plannerModelId, models)) || plannerModelId;
   const builderName = collapseWhitespace(resolveModelDisplayName(builderModelId, models)) || builderModelId;

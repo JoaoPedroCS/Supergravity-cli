@@ -50,6 +50,7 @@ export interface ConfigTabState {
   listLayout: ConfigListLayout;
   reset: () => void;
   handleInput: (input: string, key: Key, ctx: ConfigTabInputContext) => void;
+  handlePaste: (text: string) => void;
 }
 
 export function useConfigTab({
@@ -344,6 +345,14 @@ export function useConfigTab({
     onCancel: handleCancel,
   });
 
+  const handlePaste = (text: string): void => {
+    if (readEditingAutoCompact()) {
+      editInput.insertText(text);
+    } else if (readSearchFocused()) {
+      searchInput.insertText(text);
+    }
+  };
+
   return {
     rows: filteredConfigRows,
     selectedIndex: windowed.selectedIndex,
@@ -358,5 +367,6 @@ export function useConfigTab({
     listLayout,
     reset,
     handleInput,
+    handlePaste,
   };
 }

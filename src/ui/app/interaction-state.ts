@@ -1,5 +1,5 @@
 import type { SessionId } from "../../domain/ids.js";
-import type { Overlay } from "./overlay.js";
+import type { OpenedOverlay, Overlay } from "./overlay.js";
 
 export type InteractionOwner =
   "too-small" | "overlay" | "permission" | "ask-question" | "search" | "queue" | "shell" | "prompt";
@@ -58,7 +58,8 @@ export interface InteractionChordState {
 
 export interface InteractionState {
   readonly sessionId: SessionId | null;
-  readonly overlay: Overlay | null;
+  readonly overlay: OpenedOverlay | null;
+  readonly nextOverlayInstanceId: number;
   readonly search: InteractionSearchState | null;
   readonly queueSessionId: SessionId | null;
   readonly shellSessionId: SessionId | null;
@@ -68,12 +69,12 @@ export interface InteractionState {
 
 export interface InteractionCapabilities {
   readonly owner: InteractionOwner;
-  readonly effectiveOverlay: Overlay | null;
+  readonly effectiveOverlay: OpenedOverlay | null;
   readonly hasBlockingOverlay: boolean;
   readonly showTooSmall: boolean;
   readonly showSetup: boolean;
   readonly showSessions: boolean;
-  readonly renderOverlay: Overlay | null;
+  readonly renderOverlay: OpenedOverlay | null;
   readonly renderPermission: boolean;
   readonly renderAskQuestion: boolean;
   readonly scrollKeysActive: boolean;
@@ -105,7 +106,12 @@ export type UiEffect =
 
 export type InteractionEvent =
   | { readonly kind: "reconcile" }
-  | { readonly kind: "open_overlay"; readonly overlay: Overlay; readonly clearBanner?: boolean }
+  | {
+      readonly kind: "open_overlay";
+      readonly overlay: Overlay;
+      readonly clearBanner?: boolean;
+      readonly preserveInstance?: boolean;
+    }
   | { readonly kind: "close_overlay"; readonly clearBanner?: boolean }
   | { readonly kind: "open_search"; readonly query?: string }
   | { readonly kind: "close_search"; readonly restoreScroll: boolean }
@@ -151,7 +157,8 @@ export function createInitialInteractionState(options: {
 }): InteractionState {
   return {
     sessionId: options.sessionId ?? null,
-    overlay: options.firstLaunch ? { kind: "setup", firstLaunch: true } : null,
+    overlay: options.firstLaunch ? { kind: "setup", firstLaunch: true, instanceId: 1 } : null,
+    nextOverlayInstanceId: options.firstLaunch ? 2 : 1,
     search: null,
     queueSessionId: null,
     shellSessionId: null,
@@ -175,10 +182,10 @@ export function doesOverlayYield(
   return askingUser || overlay.target.sessionId !== facts.sessionId;
 }
 
-export function resolveEffectiveOverlay(
-  overlay: Overlay | null,
+export function resolveEffectiveOverlay<T extends Overlay>(
+  overlay: T | null,
   facts: Pick<InteractionFacts, "sessionId" | "permissionRequestId" | "askQuestionId">,
-): Overlay | null {
+): T | null {
   return doesOverlayYield(overlay, facts) ? null : overlay;
 }
 
@@ -616,6 +623,7 @@ export function transitionInteraction(
       const nextState: InteractionState = {
         sessionId: facts.sessionId,
         overlay: nextOverlay,
+        nextOverlayInstanceId: state.nextOverlayInstanceId,
         search: nextSearch,
         queueSessionId: nextQueueSessionId,
         shellSessionId: nextShellSessionId,
@@ -639,10 +647,16 @@ export function transitionInteraction(
       }
       const nextEpoch = state.epoch + 1;
       const disarmingChord = state.chord.armed;
+      const reuseInstance =
+        event.preserveInstance === true && state.overlay !== null && state.overlay.kind === event.overlay.kind;
+      const instanceId = reuseInstance ? state.overlay!.instanceId : state.nextOverlayInstanceId;
+      const nextOverlayInstanceId = reuseInstance ? state.nextOverlayInstanceId : state.nextOverlayInstanceId + 1;
+      const openedOverlay: OpenedOverlay = { ...event.overlay, instanceId };
       const nextState: InteractionState = {
         ...state,
         sessionId: facts.sessionId,
-        overlay: event.overlay,
+        overlay: openedOverlay,
+        nextOverlayInstanceId,
         queueSessionId: null,
         chord: disarmingChord ? DISARMED_CHORD : state.chord,
         epoch: nextEpoch,
@@ -704,11 +718,13 @@ export function transitionInteraction(
         return { state, effects: [] };
       }
       const nextEpoch = state.epoch + 1;
+      const openedOverlay: OpenedOverlay = { ...event.overlay, instanceId: state.nextOverlayInstanceId };
       return {
         state: {
           ...state,
           sessionId: facts.sessionId,
-          overlay: event.overlay,
+          overlay: openedOverlay,
+          nextOverlayInstanceId: state.nextOverlayInstanceId + 1,
           epoch: nextEpoch,
         },
         effects: [],

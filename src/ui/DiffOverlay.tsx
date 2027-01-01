@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { isPlainKey, useSafeInput } from "./input-adapter.js";
 import {
   readFileDiff,
   readWorkingTreeStatus,
@@ -156,45 +157,48 @@ export function DiffOverlay({
     setHunkLine(hunk);
   }, []);
 
-  useInput((input, key) => {
-    if (closedRef.current) return;
-    if (key.escape || input === "q") {
-      closedRef.current = true;
-      onClose();
-      return;
-    }
-    if (input === "r") {
-      setLoad((current) => ({ ...current, generation: current.generation + 1 }));
-      return;
-    }
-    if (key.home || key.end) {
-      scrollTo(key.home ? PAGER_START : endPosition(doc, diffHeight));
-      return;
-    }
-    if (key.pageUp || key.pageDown) {
-      const page = Math.max(1, diffHeight - 1);
-      scrollTo(clampTop(doc, moveRows(doc, topRef.current, key.pageUp ? -page : page), diffHeight));
-      return;
-    }
-    if (input === "n" || input === "p") {
-      const start = adjacentHunk(hunkStarts, hunkRef.current ?? topRef.current.line, input === "n" ? 1 : -1);
-      if (start !== null) scrollTo(clampTop(doc, hunkTop(start), diffHeight), start);
-      return;
-    }
-    if (key.return || key.rightArrow) {
-      if (file) setFocus("diff");
-      return;
-    }
-    if (key.leftArrow) {
-      setFocus("list");
-      return;
-    }
-    if (key.upArrow || key.downArrow) {
-      const step = key.upArrow ? -1 : 1;
-      if (focus === "diff") scrollTo(clampTop(doc, moveRows(doc, topRef.current, step), diffHeight));
-      else setSelected((current) => Math.max(0, Math.min(ordered.length - 1, current + step)));
-    }
-  });
+  useSafeInput(
+    (input, key) => {
+      if (closedRef.current) return;
+      if (key.escape || (isPlainKey(key) && input === "q")) {
+        closedRef.current = true;
+        onClose();
+        return;
+      }
+      if (isPlainKey(key) && input === "r") {
+        setLoad((current) => ({ ...current, generation: current.generation + 1 }));
+        return;
+      }
+      if (key.home || key.end) {
+        scrollTo(key.home ? PAGER_START : endPosition(doc, diffHeight));
+        return;
+      }
+      if (key.pageUp || key.pageDown) {
+        const page = Math.max(1, diffHeight - 1);
+        scrollTo(clampTop(doc, moveRows(doc, topRef.current, key.pageUp ? -page : page), diffHeight));
+        return;
+      }
+      if (isPlainKey(key) && (input === "n" || input === "p")) {
+        const start = adjacentHunk(hunkStarts, hunkRef.current ?? topRef.current.line, input === "n" ? 1 : -1);
+        if (start !== null) scrollTo(clampTop(doc, hunkTop(start), diffHeight), start);
+        return;
+      }
+      if (key.return || key.rightArrow) {
+        if (file) setFocus("diff");
+        return;
+      }
+      if (key.leftArrow) {
+        setFocus("list");
+        return;
+      }
+      if (key.upArrow || key.downArrow) {
+        const step = key.upArrow ? -1 : 1;
+        if (focus === "diff") scrollTo(clampTop(doc, moveRows(doc, topRef.current, step), diffHeight));
+        else setSelected((current) => Math.max(0, Math.min(ordered.length - 1, current + step)));
+      }
+    },
+    { onPaste: "ignore", allowRepeat: true },
+  );
 
   const location =
     status?.kind === "repo"

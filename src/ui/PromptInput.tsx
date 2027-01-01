@@ -1,7 +1,7 @@
 import { useShowHints } from "./hint-preference.js";
 import type { Chrome } from "../store/local-config.js";
 import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
+import { Box, Text, useStdin, type DOMElement } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import type { SessionId } from "../domain/ids.js";
 import type { WorkingTreeStatus } from "../git/working-tree.js";
@@ -38,7 +38,7 @@ import {
   type DraftSnapshot,
   type InputState,
 } from "./prompt-editing.js";
-import { isEnterReleaseSequence } from "./prompt-keys.js";
+import { useSafeInput } from "./input-adapter.js";
 import { dispatchPromptKeyAction, routePromptKey, type SessionSwitchRequest } from "./prompt-key-router.js";
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
 import { usePromptRawKeys } from "./use-prompt-raw-keys.js";
@@ -699,7 +699,7 @@ export const PromptInput = React.memo(function PromptInput({
     onCopySelection: () => copySelectedTextRef.current(),
   });
 
-  useInput(
+  useSafeInput(
     (input, key) => {
       if (consumePriorKeyRef.current?.()) {
         return;
@@ -709,9 +709,6 @@ export const PromptInput = React.memo(function PromptInput({
       }
       syncSessionSlotRef.current();
       const current = stateRef.current;
-      if (key.eventType === "release" || isEnterReleaseSequence(input)) {
-        return;
-      }
 
       if (historySearch.isActive()) {
         historySearch.handleKey(input, key);
@@ -801,40 +798,39 @@ export const PromptInput = React.memo(function PromptInput({
         chordHintRunning: CHORD_HINT_RUNNING,
       });
     },
-    { isActive: !disabled },
-  );
-
-  usePaste(
-    (text) => {
-      if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
-        return;
-      }
-      syncSessionSlotRef.current();
-      chord.disarm();
-      if (shell.isActive()) {
-        shell.memory.kill.current = breakKillState(shell.memory.kill.current);
-      } else {
-        promptKillRef.current = breakKillState(promptKillRef.current);
-      }
-      if (historySearch.isActive()) {
-        historySearch.appendQuery(text);
-        return;
-      }
-      if (shell.isActive() && !text) {
-        paste.pasteClipboard(true);
-        return;
-      }
-      if (shell.handlePaste(text)) {
-        return;
-      }
-      // An empty bracketed paste is how terminals report a non-text (image) clipboard.
-      if (text.length === 0) {
-        paste.pasteClipboard();
-        return;
-      }
-      paste.insertPastedText(text, { suppressDropdown: true });
+    {
+      isActive: !disabled,
+      allowRepeat: true,
+      onPaste: (text) => {
+        if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
+          return;
+        }
+        syncSessionSlotRef.current();
+        chord.disarm();
+        if (shell.isActive()) {
+          shell.memory.kill.current = breakKillState(shell.memory.kill.current);
+        } else {
+          promptKillRef.current = breakKillState(promptKillRef.current);
+        }
+        if (historySearch.isActive()) {
+          historySearch.appendQuery(text);
+          return;
+        }
+        if (shell.isActive() && !text) {
+          paste.pasteClipboard(true);
+          return;
+        }
+        if (shell.handlePaste(text)) {
+          return;
+        }
+        // An empty bracketed paste is how terminals report a non-text (image) clipboard.
+        if (text.length === 0) {
+          paste.pasteClipboard();
+          return;
+        }
+        paste.insertPastedText(text, { suppressDropdown: true });
+      },
     },
-    { isActive: !disabled },
   );
 
   const selection = getSelectionRange(state);

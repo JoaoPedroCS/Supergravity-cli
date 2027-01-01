@@ -2,7 +2,8 @@ import { useShowHints } from "./hint-preference.js";
 import type { Chrome } from "../store/local-config.js";
 import type { EditDraft } from "./use-external-editor.js";
 import React, { useEffect, useRef, useState } from "react";
-import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
+import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
 import { formatModeDisplay } from "./Footer.js";
 import { resolveModelDisplayName } from "../domain/models.js";
@@ -126,9 +127,12 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     syncingRef.current = false;
   }, [draft]);
 
-  useInput((_input, key) => {
-    if (!key.escape) setEscArmed(false);
-  });
+  useSafeInput(
+    (_input, key) => {
+      if (!key.escape) setEscArmed(false);
+    },
+    { onPaste: "ignore", allowRepeat: true },
+  );
 
   const submit = async (text: string, attachments?: PromptAttachments): Promise<void> => {
     if (submittingRef.current) return;

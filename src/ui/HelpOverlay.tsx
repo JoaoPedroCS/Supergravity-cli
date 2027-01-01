@@ -1,10 +1,10 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
-import { Text, useInput } from "ink";
+import { Text } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import type { AvailableCommand } from "../types/acp.js";
+import { useSafeInput } from "./input-adapter.js";
 import type { KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
-import { isEnterReleaseSequence } from "./prompt-keys.js";
 import { buildHelpItems, filterHelpItems, formatHelpItem, type HelpItem } from "./slash-commands.js";
 import { cellWidth, truncateMiddleCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
@@ -123,71 +123,73 @@ export function HelpOverlay({
   });
 
   const previousStartRef = useRef(0);
-  const consumedRef = useRef(false);
-  const lastInstanceKeyRef = useRef(instanceKey);
-  useLayoutEffect(() => {
-    if (!Object.is(lastInstanceKeyRef.current, instanceKey)) {
-      lastInstanceKeyRef.current = instanceKey;
-      consumedRef.current = false;
-    }
-  }, [instanceKey]);
   const fitted = fitPaletteWindow(filteredItems, nav.selectedIndex, previousStartRef.current, bodyBudget);
   useLayoutEffect(() => {
     previousStartRef.current = fitted.start;
   }, [fitted.start]);
 
-  useInput((input, key) => {
-    if (consumedRef.current || key.eventType === "release" || isEnterReleaseSequence(input)) {
-      return;
-    }
-    if (key.escape) {
-      if (queryInput.readValue().length > 0) {
-        queryInput.clear();
-        nav.select(0);
-      } else {
-        consumedRef.current = true;
-        onClose();
-      }
-      return;
-    }
-    if (input === "?" && !key.ctrl && !key.meta && queryInput.readValue().length === 0) {
-      consumedRef.current = true;
-      onClose();
-      return;
-    }
-    if (key.return) {
-      if (bodyBudget <= 0) {
+  useSafeInput(
+    (input, key, { consume }) => {
+      if (key.escape) {
+        if (queryInput.readValue().length > 0) {
+          queryInput.clear();
+          nav.select(0);
+        } else {
+          consume();
+          onClose();
+        }
         return;
       }
-      const liveQuery = queryInput.readValue();
-      const liveItems = liveQuery === query ? filteredItems : filterHelpItems(items, liveQuery);
-      if (liveItems.length > 0) {
-        const chosen = liveItems[Math.min(nav.currentIndex(), liveItems.length - 1)];
-        if (chosen?.command && onSelectItem) {
-          consumedRef.current = true;
-          onSelectItem(chosen);
-        }
+      if (
+        input === "?" &&
+        !key.ctrl &&
+        !key.meta &&
+        key.eventType !== "repeat" &&
+        queryInput.readValue().length === 0
+      ) {
+        consume();
+        onClose();
+        return;
       }
-      return;
-    }
-    if (
-      key.upArrow ||
-      key.downArrow ||
-      key.pageUp ||
-      key.pageDown ||
-      key.home ||
-      key.end ||
-      (key.ctrl && !key.meta && !key.shift && (input === "p" || input === "n"))
-    ) {
-      nav.handleKey(input, key);
-      return;
-    }
-    const before = queryInput.readValue();
-    queryInput.handleKey(input, key);
-    if (queryInput.readValue() !== before) {
-      nav.select(0);
-    }
-  });
+      if (key.return) {
+        if (key.eventType === "repeat" || bodyBudget <= 0) {
+          return;
+        }
+        const liveQuery = queryInput.readValue();
+        const liveItems = liveQuery === query ? filteredItems : filterHelpItems(items, liveQuery);
+        if (liveItems.length > 0) {
+          const chosen = liveItems[Math.min(nav.currentIndex(), liveItems.length - 1)];
+          if (chosen?.command && onSelectItem) {
+            consume();
+            onSelectItem(chosen);
+          }
+        }
+        return;
+      }
+      if (
+        key.upArrow ||
+        key.downArrow ||
+        key.pageUp ||
+        key.pageDown ||
+        key.home ||
+        key.end ||
+        (key.ctrl && !key.meta && !key.shift && (input === "p" || input === "n"))
+      ) {
+        nav.handleKey(input, key);
+        return;
+      }
+      const before = queryInput.readValue();
+      queryInput.handleKey(input, key);
+      if (queryInput.readValue() !== before) {
+        nav.select(0);
+      }
+    },
+    {
+      onPaste: "ignore",
+      allowRepeat: true,
+      singleShot: { instanceKey },
+    },
+  );
 
   const maxQueryWidth = Math.max(1, columns - (condensed ? 2 : CHROME_COLUMNS) - 8);
   const queryFits = cellWidth(query) <= maxQueryWidth;

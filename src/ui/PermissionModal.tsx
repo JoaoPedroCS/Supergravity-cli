@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { Box, Text, useInput, usePaste } from "ink";
+import { Box, Text } from "ink";
 import type { PendingPermission, PermissionOption } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import { useSafeInput } from "./input-adapter.js";
 import {
   buildPermissionDetailLines,
   permissionTitle,
@@ -116,38 +117,36 @@ export function PermissionModal({
   const shownRows = overflows && splitIndicators && clampedScroll === 0 ? visibleRows + 1 : visibleRows;
   const linesBelow = detailLines.length - clampedScroll - shownRows;
 
-  usePaste(() => {});
-
-  useInput((input, key) => {
-    if (key.eventType === "release") {
-      return;
-    }
-    if (scrollDetails(key)) {
-      return;
-    }
-    const digitOffset = parseHotkeyDigit(input, key);
-    if ((key.return || digitOffset !== null) && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
-      shownAtRef.current = performance.now();
-      return;
-    }
-    if (!isArmed() && options.length > 0 && !key.escape) {
-      if (key.upArrow || key.downArrow) {
-        nav.select(key.upArrow ? options.length - 1 : 0);
-        setArmed(true);
+  useSafeInput(
+    (input, key) => {
+      if (scrollDetails(key)) {
+        return;
       }
-      return;
-    }
-    if (digitOffset !== null) {
-      const targetIndex = nav.currentWindowStart() + digitOffset;
-      const chosen = options[targetIndex];
-      if (chosen) {
-        nav.select(targetIndex);
-        onSelect(chosen.optionId, permission);
+      const digitOffset = parseHotkeyDigit(input, key);
+      if ((key.return || digitOffset !== null) && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
+        shownAtRef.current = performance.now();
+        return;
       }
-      return;
-    }
-    nav.handleKey(input, key);
-  });
+      if (!isArmed() && options.length > 0 && !key.escape) {
+        if (key.upArrow || key.downArrow) {
+          nav.select(key.upArrow ? options.length - 1 : 0);
+          setArmed(true);
+        }
+        return;
+      }
+      if (digitOffset !== null) {
+        const targetIndex = nav.currentWindowStart() + digitOffset;
+        const chosen = options[targetIndex];
+        if (chosen) {
+          nav.select(targetIndex);
+          onSelect(chosen.optionId, permission);
+        }
+        return;
+      }
+      nav.handleKey(input, key);
+    },
+    { onPaste: "ignore", allowRepeat: true },
+  );
 
   const gap = compact ? 0 : 1;
   const above = `▲ ${clampedScroll} lines above (PgUp)`;

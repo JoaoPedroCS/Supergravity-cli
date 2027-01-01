@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useSafeInput } from "./input-adapter.js";
 import { ModelArt, MODEL_ART_BIG_MIN_COLS } from "../mascot/ModelArt.js";
 import { THEME_CYCLE, type LocalConfig, type LocalConfigPatch } from "../store/local-config.js";
 import { AnimationClock, animationsEnabled, sharedAnimationClock, useAnimationTick } from "./animation-clock.js";
@@ -117,49 +118,52 @@ export function WelcomeSetup({
     ],
     ["showHints", "Hints", toggle(draft.showHints)],
   ] as const;
-  useInput((input, key) => {
-    if (finished.current || key.ctrl || key.meta) return;
-    if (key.escape || key.return) {
-      finished.current = true;
-      const next = read();
-      if (key.escape) onFinish(firstLaunch ? { setupCompleted: true } : undefined);
-      else
-        onFinish({
-          setupCompleted: true,
-          chrome: next.chrome,
-          showHints: next.showHints,
-          ...(!monochrome ? { theme: next.theme, colorblind: next.colorblind } : {}),
-          ...(!forcedMotion ? { reducedMotion: next.reducedMotion } : {}),
-        });
-      return;
-    }
-    if (key.upArrow || key.downArrow || key.tab) {
-      const delta = key.upArrow || (key.tab && key.shift) ? -1 : 1;
-      setFocus((readFocus() + delta + choices.length) % choices.length);
-    } else if (key.leftArrow || key.rightArrow || input === " ") {
-      const current = read();
-      switch (choices[readFocus()]![0]) {
-        case "theme": {
-          if (monochrome) return;
-          const index = THEME_CYCLE.indexOf(current.theme) + (key.leftArrow ? -1 : 1);
-          setDraft({ ...current, theme: THEME_CYCLE[(index + THEME_CYCLE.length) % THEME_CYCLE.length]! });
-          break;
-        }
-        case "chrome":
-          setDraft({ ...current, chrome: current.chrome === "standard" ? "compact" : "standard" });
-          break;
-        case "colorblind":
-          if (!monochrome) setDraft({ ...current, colorblind: !current.colorblind });
-          break;
-        case "reducedMotion":
-          if (!forcedMotion) setDraft({ ...current, reducedMotion: !current.reducedMotion });
-          break;
-        case "showHints":
-          setDraft({ ...current, showHints: !current.showHints });
-          break;
+  useSafeInput(
+    (input, key) => {
+      if (finished.current || key.ctrl || key.meta) return;
+      if ((key.escape || key.return) && key.eventType !== "repeat") {
+        finished.current = true;
+        const next = read();
+        if (key.escape) onFinish(firstLaunch ? { setupCompleted: true } : undefined);
+        else
+          onFinish({
+            setupCompleted: true,
+            chrome: next.chrome,
+            showHints: next.showHints,
+            ...(!monochrome ? { theme: next.theme, colorblind: next.colorblind } : {}),
+            ...(!forcedMotion ? { reducedMotion: next.reducedMotion } : {}),
+          });
+        return;
       }
-    }
-  });
+      if (key.upArrow || key.downArrow || key.tab) {
+        const delta = key.upArrow || (key.tab && key.shift) ? -1 : 1;
+        setFocus((readFocus() + delta + choices.length) % choices.length);
+      } else if (key.leftArrow || key.rightArrow || input === " ") {
+        const current = read();
+        switch (choices[readFocus()]![0]) {
+          case "theme": {
+            if (monochrome) return;
+            const index = THEME_CYCLE.indexOf(current.theme) + (key.leftArrow ? -1 : 1);
+            setDraft({ ...current, theme: THEME_CYCLE[(index + THEME_CYCLE.length) % THEME_CYCLE.length]! });
+            break;
+          }
+          case "chrome":
+            setDraft({ ...current, chrome: current.chrome === "standard" ? "compact" : "standard" });
+            break;
+          case "colorblind":
+            if (!monochrome) setDraft({ ...current, colorblind: !current.colorblind });
+            break;
+          case "reducedMotion":
+            if (!forcedMotion) setDraft({ ...current, reducedMotion: !current.reducedMotion });
+            break;
+          case "showHints":
+            setDraft({ ...current, showHints: !current.showHints });
+            break;
+        }
+      }
+    },
+    { onPaste: "ignore", allowRepeat: true },
+  );
 
   const height = Math.max(1, rows - (notice ? 1 : 0));
   const sideBySide = columns >= 54;

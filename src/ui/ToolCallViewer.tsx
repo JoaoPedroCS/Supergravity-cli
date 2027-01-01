@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste } from "ink";
+import { Box, Text } from "ink";
+import { isPlainKey, useSafeInput } from "./input-adapter.js";
 import type { ViewableSession } from "./tool-call-view.js";
 import { Scrollbar } from "./Scrollbar.js";
 import { truncateCells } from "./text-layout.js";
@@ -100,89 +101,88 @@ export function ToolCallViewer({
 
   const top = state.follow ? endPosition(doc, height) : clampTop(doc, state.top, height);
 
-  usePaste(() => {});
-
-  const closed = useRef(false);
-  const close = () => {
-    closed.current = true;
-    onClose();
-  };
-  useInput((input, key) => {
-    if (closed.current) return;
-    if (key.eventType === "release" || key.super || key.hyper) {
-      return;
-    }
-    const isUnmodifiedPress =
-      !key.ctrl && !key.meta && !key.shift && (key.eventType === undefined || key.eventType === "press");
-    if (isUnmodifiedPress && (key.escape || input === "q")) {
-      close();
-      return;
-    }
-    if (!resolved || indexRef.current === undefined) return;
-    if (isUnmodifiedPress && /^[\[\]]+$/.test(input)) {
-      let index = indexRef.current;
-      for (const ch of input) {
-        index = Math.max(0, Math.min(resolved.calls.length - 1, index + (ch === "[" ? -1 : 1)));
+  useSafeInput(
+    (input, key, { consume }) => {
+      const close = () => {
+        consume();
+        onClose();
+      };
+      const isUnmodifiedPress = isPlainKey(key);
+      if (isUnmodifiedPress && (key.escape || input === "q")) {
+        close();
+        return;
       }
-      if (index !== indexRef.current) {
-        const next = resolved.calls[index]!;
-        indexRef.current = index;
-        setState({ top: PAGER_START, follow: false });
-        onNavigate({
-          sessionId: target.sessionId,
-          entryId: next.entry.id,
-          toolCallId: next.toolCall.toolCallId,
-        });
-      }
-      return;
-    }
-    if (isUnmodifiedPress && input === "c") {
-      const active = resolved.calls[indexRef.current];
-      if (active && onCopy) {
-        onCopy({
-          sessionId: target.sessionId,
-          entryId: active.entry.id,
-          toolCallId: active.toolCall.toolCallId,
-        });
-      }
-      return;
-    }
-    if (isUnmodifiedPress && input === "a") {
-      const active = resolved.calls[indexRef.current];
-      if (active && onQuote && !active.toolCall.local && !active.entry.local) {
-        const quoted = onQuote({
-          sessionId: target.sessionId,
-          entryId: active.entry.id,
-          toolCallId: active.toolCall.toolCallId,
-        });
-        if (quoted) {
-          close();
+      if (!resolved || indexRef.current === undefined) return;
+      if (isUnmodifiedPress && /^[\[\]]+$/.test(input)) {
+        let index = indexRef.current;
+        for (const ch of input) {
+          index = Math.max(0, Math.min(resolved.calls.length - 1, index + (ch === "[" ? -1 : 1)));
         }
+        if (index !== indexRef.current) {
+          const next = resolved.calls[index]!;
+          indexRef.current = index;
+          setState({ top: PAGER_START, follow: false });
+          onNavigate({
+            sessionId: target.sessionId,
+            entryId: next.entry.id,
+            toolCallId: next.toolCall.toolCallId,
+          });
+        }
+        return;
       }
-      return;
-    }
-    if (key.home || key.end) {
-      setState({ top: PAGER_START, follow: key.end });
-      return;
-    }
-    const h = height;
-    const d =
-      indexRef.current === resolved.index
-        ? doc
-        : resolvePagerDocument(
-            buildToolCallDocument(resolved.calls[indexRef.current]!.toolCall, workspaceRoot),
-            width,
-            h,
-          ).doc;
-    setState((prev) => {
-      const from = prev.follow ? endPosition(d, h) : clampTop(d, prev.top, h);
-      const page = Math.max(1, h - 1);
-      const step = key.pageUp ? -page : key.pageDown ? page : key.upArrow ? -1 : key.downArrow ? 1 : 0;
-      if (step === 0) return prev;
-      const next = clampTop(d, moveRows(d, from, step), h);
-      return { top: next, follow: step > 0 && isAtEnd(d, next, h) };
-    });
-  });
+      if (isUnmodifiedPress && input === "c") {
+        const active = resolved.calls[indexRef.current];
+        if (active && onCopy) {
+          onCopy({
+            sessionId: target.sessionId,
+            entryId: active.entry.id,
+            toolCallId: active.toolCall.toolCallId,
+          });
+        }
+        return;
+      }
+      if (isUnmodifiedPress && input === "a") {
+        const active = resolved.calls[indexRef.current];
+        if (active && onQuote && !active.toolCall.local && !active.entry.local) {
+          const quoted = onQuote({
+            sessionId: target.sessionId,
+            entryId: active.entry.id,
+            toolCallId: active.toolCall.toolCallId,
+          });
+          if (quoted) {
+            close();
+          }
+        }
+        return;
+      }
+      if (key.home || key.end) {
+        setState({ top: PAGER_START, follow: key.end });
+        return;
+      }
+      const h = height;
+      const d =
+        indexRef.current === resolved.index
+          ? doc
+          : resolvePagerDocument(
+              buildToolCallDocument(resolved.calls[indexRef.current]!.toolCall, workspaceRoot),
+              width,
+              h,
+            ).doc;
+      setState((prev) => {
+        const from = prev.follow ? endPosition(d, h) : clampTop(d, prev.top, h);
+        const page = Math.max(1, h - 1);
+        const step = key.pageUp ? -page : key.pageDown ? page : key.upArrow ? -1 : key.downArrow ? 1 : 0;
+        if (step === 0) return prev;
+        const next = clampTop(d, moveRows(d, from, step), h);
+        return { top: next, follow: step > 0 && isAtEnd(d, next, h) };
+      });
+    },
+    {
+      onPaste: "ignore",
+      allowRepeat: true,
+      singleShot: { instanceKey: target.sessionId },
+    },
+  );
 
   if (!toolCall || !resolved) return null;
   const header = toolCallHeader(toolCall, workspaceRoot);

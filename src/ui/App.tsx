@@ -24,6 +24,7 @@ import { AppActionsProvider } from "./app/app-context.js";
 import { noteRender } from "./app/render-observer.js";
 import { useAppController } from "./app/use-app-controller.js";
 import { AppView } from "./AppView.js";
+import { SessionSwitchGuardProvider } from "./input-adapter.js";
 
 export type AcpClientLike = Pick<
   AcpClient,
@@ -82,15 +83,17 @@ export function App(props: AppProps): React.JSX.Element {
   noteRender("appRoot");
   return (
     <HintPreference value={state.showHints}>
-      <AppActionsProvider value={state.actionsContext}>
-        <AppView
-          sessionSlice={state.sessionSlice}
-          chromeSlice={state.chromeSlice}
-          layoutSlice={state.layoutSlice}
-          overlaySlice={state.overlaySlice}
-          promptSlice={state.promptSlice}
-        />
-      </AppActionsProvider>
+      <SessionSwitchGuardProvider value={state.actionsContext.isSessionSwitchPending}>
+        <AppActionsProvider value={state.actionsContext}>
+          <AppView
+            sessionSlice={state.sessionSlice}
+            chromeSlice={state.chromeSlice}
+            layoutSlice={state.layoutSlice}
+            overlaySlice={state.overlaySlice}
+            promptSlice={state.promptSlice}
+          />
+        </AppActionsProvider>
+      </SessionSwitchGuardProvider>
     </HintPreference>
   );
 }
