@@ -8,7 +8,7 @@ import {
   withoutLeadingLabel,
   type PermissionDetailLine,
 } from "./permission-details.js";
-import { MIN_PERMISSION_DETAIL_ROWS, type PermissionForm } from "./app/use-layout-budget.js";
+import { MIN_PERMISSION_DETAIL_ROWS, permissionOptionLines, type PermissionForm } from "./app/use-layout-budget.js";
 import { KeyHints, fitKeyHints, type KeyHint } from "./KeyHints.js";
 import { KEYS } from "./shortcuts.js";
 import { cellWidth, useTerminalSize } from "./text-layout.js";
@@ -270,15 +270,14 @@ export function PermissionModal({
           {options.map((opt, index) => {
             const isSelected = armed && index === nav.selectedIndex;
             const isReject = opt.kind.startsWith("reject");
-            const prefix = index < 9 ? `${index + 1}. ` : "";
+            const lines = permissionOptionLines(opt.name, index, columns);
             return (
               <Box key={opt.optionId} flexDirection="row" gap={1}>
                 <Text
                   color={isReject ? semantic.statusError : isSelected ? semantic.statusWarning : undefined}
                   bold={isSelected}
                 >
-                  {isSelected ? "❯" : " "} {prefix}
-                  {stripTerminalControls(opt.name)}
+                  {isSelected ? "❯" : " "} {lines.join("\n  ")}
                 </Text>
               </Box>
             );

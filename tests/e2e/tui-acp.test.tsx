@@ -4979,6 +4979,47 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     }
   });
 
+  it("blocks digit and Enter approval when wrapped permission options do not fit", async () => {
+    const { server, store, client } = createConnectedClient({});
+    stopClients.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    await client.start();
+    const sessionId = await client.createSession(absPath("/workspace/app"));
+    store.setActiveSession(sessionId);
+    const tty = await renderTty(<App store={store} client={client} workspaceRoot={wsRoot("/workspace/app")} />, {
+      columns: 26,
+      rows: 13,
+    });
+    const now = performance.now();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(now);
+    try {
+      server.children[0]!.requestClient("wrapped", "session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: "wrap", title: "Edit", rawInput: { command: "ls" } },
+        options: [
+          ...Array.from({ length: 4 }, (_, i) => ({ optionId: String(i), name: "Reject", kind: "reject_once" })),
+          { optionId: "always", name: "Allow this forever!!", kind: "allow_always" },
+        ],
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("5. Allow") || f.includes("Terminal too small"));
+      clock.mockReturnValue(now + PERMISSION_ENTER_GUARD_MS + 1);
+      await act(async () => {
+        tty.stdin.write("5");
+        tty.stdin.write("\r");
+      });
+      await flushMicrotasks();
+      expect(server.clientResponses.some((r) => r.id === "wrapped")).toBe(false);
+      expect(tty.getLastFrame()).toContain("Terminal too small");
+      await tty.resize(26, 18);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("forever!!"));
+    } finally {
+      clock.mockRestore();
+      await tty.unmount();
+    }
+  });
+
   it("shows every permission option in a short terminal or none at all", async () => {
     const { server, store, client } = createConnectedClient({});
     stopClients.push(async () => {
