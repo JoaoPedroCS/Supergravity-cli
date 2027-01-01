@@ -527,6 +527,45 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.frame()).not.toMatch(/\d+ queued/);
     sendSpy.mockRestore();
   });
+
+  it("revalidates queued and forced skills against live advertised commands and keeps rejected entries recoverable", async () => {
+    const q = await mount();
+    const sessionId = q.ids[0]!;
+    const setCommands = (availableCommands: Array<{ name: string; description: string }>) =>
+      act(async () => {
+        q.server.children[0]!.notify("session/update", {
+          sessionId,
+          update: { sessionUpdate: "available_commands_update", availableCommands },
+        });
+      });
+
+    await setCommands([{ name: "deslop", description: "Clean up code" }]);
+    await vi.waitFor(() => expect(q.store.getSession(sessionId)?.availableCommands).toHaveLength(1));
+
+    await q.submit("first");
+    await q.expectSent("first");
+
+    await q.submit("$deslop");
+    await q.waitFrame(/1 queued/);
+
+    await setCommands([]);
+    await vi.waitFor(() => expect(q.store.getSession(sessionId)?.availableCommands).toHaveLength(0));
+
+    await q.finish();
+    await q.waitFrame(/1 queued · paused/);
+    expect(q.sent()).toEqual(prompts("first"));
+
+    await q.key(ALT_Q);
+    await q.waitFrame(/▎ › \/deslop/);
+    await q.key(CTRL_ENTER);
+    await flushMicrotasks();
+    await q.waitFrame(/1 queued · paused/);
+    expect(q.sent()).toEqual(prompts("first"));
+
+    await q.key(UP);
+    await q.waitFrame(/> \/deslop/);
+    expect(q.frame()).not.toMatch(/\d+ queued/);
+  });
 });
 
 describe("prompt queue title", () => {

@@ -96,10 +96,11 @@ export function usePromptQueue({
 
   const dispatchPrompt = useCallback(
     (sessionId: SessionId, prompt: QueuedPrompt) => {
+      const stamped: QueuedPrompt = prompt.id !== undefined ? prompt : { ...prompt, id: ++nextIdRef.current };
       const gen = clearGenRef.current.get(sessionId) ?? 0;
       inFlightRef.current.add(sessionId);
       void sendRef
-        .current(sessionId, prompt)
+        .current(sessionId, stamped)
         .catch(() => false)
         .then((ok) => {
           inFlightRef.current.delete(sessionId);
@@ -109,7 +110,7 @@ export function usePromptQueue({
               return;
             }
             setPausedState(sessionId, true);
-            commit(sessionId, [prompt, ...(queuesRef.current.get(sessionId) ?? [])]);
+            commit(sessionId, [stamped, ...(queuesRef.current.get(sessionId) ?? [])]);
             return;
           }
           flushRef.current();

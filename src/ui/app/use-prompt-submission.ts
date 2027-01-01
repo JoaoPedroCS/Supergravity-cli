@@ -249,12 +249,33 @@ export function usePromptSubmission({
     [client, store, launchAutoCompact, onRestoreDraft, setBannerError],
   );
 
+  const sendQueuedPrompt = useCallback(
+    (sessionId: SessionId, prompt: QueuedPrompt): Promise<boolean> => {
+      const session = store.getSession(sessionId);
+      if (!session) {
+        return Promise.resolve(false);
+      }
+      const hasImages = (prompt.attachments?.images?.length ?? 0) > 0;
+      const slash = parseSlashCommand(hasImages ? (prompt.attachments?.displayText ?? prompt.text) : prompt.text);
+      const textSlash = hasImages ? parseSlashCommand(prompt.text) : null;
+      const imageLedCommand =
+        textSlash !== null && isAdvertisedCommand(textSlash.name, session.availableCommands);
+      if ((slash !== null && hasImages) || imageLedCommand) {
+        setBannerError("Images can't be attached to slash commands.");
+        return Promise.resolve(false);
+      }
+      if (slash !== null && !isAdvertisedCommand(slash.name, session.availableCommands)) {
+        setBannerError(`Command /${slash.name} is no longer available in this session`);
+        return Promise.resolve(false);
+      }
+      return sendPromptNow(sessionId, prompt.text, prompt.attachments, false);
+    },
+    [store, sendPromptNow, setBannerError],
+  );
+
   const promptQueue = usePromptQueue({
     store,
-    send: useCallback(
-      (sessionId, prompt) => sendPromptNow(sessionId, prompt.text, prompt.attachments, false),
-      [sendPromptNow],
-    ),
+    send: sendQueuedPrompt,
     cancelTurn: useCallback(
       (sessionId) => {
         pendingCompactRef.current.delete(sessionId);
