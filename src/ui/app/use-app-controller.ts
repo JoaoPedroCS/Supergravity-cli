@@ -223,6 +223,8 @@ export function useAppController(props: AppProps) {
     readInteractionState,
     readOwner,
     readChordArmed,
+    markSessionSwitched,
+    isSessionSwitchPending,
     dispatch,
     setEffectHandlers,
     overlay,
@@ -370,6 +372,7 @@ export function useAppController(props: AppProps) {
     activity,
     activeQueueLength: activeQueue.length,
     queueFocused,
+    isInputSuppressed: isSessionSwitchPending,
   });
 
   tooSmallRef.current = layout.tooSmall;
@@ -444,8 +447,14 @@ export function useAppController(props: AppProps) {
     dispatch({ kind: "reconcile" });
   }, [reconcileKey, dispatch]);
 
-  const readCanHandlePromptInput = useCallback(() => canPromptHandleInput(readOwner()), [readOwner]);
-  const readCanHandleQueueInput = useCallback(() => readOwner() === "queue", [readOwner]);
+  const readCanHandlePromptInput = useCallback(
+    () => !isSessionSwitchPending() && canPromptHandleInput(readOwner()),
+    [isSessionSwitchPending, readOwner],
+  );
+  const readCanHandleQueueInput = useCallback(
+    () => !isSessionSwitchPending() && readOwner() === "queue",
+    [isSessionSwitchPending, readOwner],
+  );
   const readLiveActiveQueue = useCallback((): readonly QueuedPrompt[] => {
     const id = store.getActiveSessionId();
     return id ? readQueueRef.current(id) : EMPTY_QUEUE;
@@ -507,10 +516,11 @@ export function useAppController(props: AppProps) {
         return false;
       }
       store.setActiveSession(targetId);
+      markSessionSwitched();
       dispatch({ kind: "reconcile" });
       return true;
     },
-    [readOwner, store, dispatch],
+    [readOwner, store, markSessionSwitched, dispatch],
   );
   const handleSelectPermission = useCallback(
     (optionId: string, shown: PendingPermission) => {
@@ -554,6 +564,7 @@ export function useAppController(props: AppProps) {
     overlayOpen: !interaction.ctrlCClearsDraft,
     askOpen: interaction.ctrlCClearsAskOther,
     readOwner,
+    isInputSuppressed: isSessionSwitchPending,
     queuedPromptCount,
     activeBackgroundTaskCount,
     promptRef: promptInputRef,
@@ -693,6 +704,7 @@ export function useAppController(props: AppProps) {
       showStatusNotice,
       handleCopySelection: promptCtrl.promptWiring.handleCopySelection,
       readOwner,
+      isSessionSwitchPending,
       dispatch,
       readCanHandlePromptInput,
       readIsTurnRunning,
@@ -745,6 +757,7 @@ export function useAppController(props: AppProps) {
       showStatusNotice,
       promptCtrl.promptWiring.handleCopySelection,
       readOwner,
+      isSessionSwitchPending,
       dispatch,
       readCanHandlePromptInput,
       readIsTurnRunning,

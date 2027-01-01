@@ -39,6 +39,7 @@ export interface UseTranscriptSearchOptions {
   readOwner: () => InteractionOwner;
   dispatch: (event: InteractionEvent) => readonly UiEffect[];
   notice: (message: string) => void;
+  isInputSuppressed?: () => boolean;
   consumedKeyRef?: RefObject<boolean>;
   expansionStoreRef?: RefObject<Map<string, SessionExpansion>>;
 }
@@ -50,6 +51,7 @@ export function useTranscriptSearch({
   readOwner,
   dispatch,
   notice,
+  isInputSuppressed,
   consumedKeyRef,
   expansionStoreRef,
 }: UseTranscriptSearchOptions) {
@@ -197,7 +199,7 @@ export function useTranscriptSearch({
   const handleKey = useCallback(
     (input: string, key: Key) => {
       if (consumedKeyRef) consumedKeyRef.current = false;
-      if (key.eventType === "release") return;
+      if (isInputSuppressed?.() || key.eventType === "release") return;
       const owner = readOwner();
       if (!canTranscriptSearchHandleKey(owner)) return;
       if (key.ctrl && input === "t") {
@@ -270,7 +272,21 @@ export function useTranscriptSearch({
         set({ ...current, query: current.query + stripTerminalControls(input), selected: undefined });
       }
     },
-    [consumedKeyRef, dispatch, expanded, index, match, matches, notice, read, readOwner, set, setBySession, sid],
+    [
+      consumedKeyRef,
+      dispatch,
+      expanded,
+      index,
+      isInputSuppressed,
+      match,
+      matches,
+      notice,
+      read,
+      readOwner,
+      set,
+      setBySession,
+      sid,
+    ],
   );
 
   return {

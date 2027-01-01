@@ -50,6 +50,8 @@ export interface AppOverlayState {
   readInteractionState: () => InteractionState;
   readOwner: () => InteractionOwner;
   readChordArmed: () => boolean;
+  markSessionSwitched: () => void;
+  isSessionSwitchPending: () => boolean;
   dispatch: (event: InteractionEvent) => readonly UiEffect[];
   setEffectHandlers: (handlers: InteractionEffectHandlers) => void;
   overlay: Overlay | null;
@@ -74,7 +76,21 @@ export function useAppOverlayState({
   readLiveFactsRef.current = readLiveFacts;
   const handlersRef = useRef<InteractionEffectHandlers | null>(null);
   const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionSwitchTokenRef = useRef(0);
+  const sessionSwitchPendingRef = useRef<number | null>(null);
   const dispatchRef = useRef<(event: InteractionEvent) => readonly UiEffect[]>(() => []);
+
+  const markSessionSwitched = useCallback(() => {
+    const token = ++sessionSwitchTokenRef.current;
+    sessionSwitchPendingRef.current = token;
+    queueMicrotask(() => {
+      if (sessionSwitchPendingRef.current === token) {
+        sessionSwitchPendingRef.current = null;
+      }
+    });
+  }, []);
+
+  const isSessionSwitchPending = useCallback(() => sessionSwitchPendingRef.current !== null, []);
 
   const clearChordTimer = useCallback(() => {
     if (chordTimerRef.current !== null) {
@@ -247,6 +263,8 @@ export function useAppOverlayState({
     readInteractionState,
     readOwner,
     readChordArmed,
+    markSessionSwitched,
+    isSessionSwitchPending,
     dispatch,
     setEffectHandlers,
     overlay: interactionState.overlay,

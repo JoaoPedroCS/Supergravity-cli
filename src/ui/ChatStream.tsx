@@ -169,6 +169,7 @@ export interface ChatStreamProps {
   hideTrailingChoices: boolean;
   headerNode?: React.ReactNode;
   scrollKeysActive?: boolean;
+  isScrollKeySuppressed?: () => boolean;
   mouseScrollActive?: boolean;
   workspaceRoot?: string;
   hyperlinksEnabled?: boolean;
@@ -189,6 +190,7 @@ export const ChatStream = memo(function ChatStream({
   hideTrailingChoices,
   headerNode,
   scrollKeysActive = true,
+  isScrollKeySuppressed,
   mouseScrollActive = true,
   workspaceRoot,
   hyperlinksEnabled,
@@ -650,6 +652,9 @@ export const ChatStream = memo(function ChatStream({
 
   useInput(
     (_input, key) => {
+      if (isScrollKeySuppressed?.()) {
+        return;
+      }
       if (key.ctrl && (key.home || key.end)) {
         setPinnedTop(key.home && maxScroll > 0 ? 0 : null);
         return;

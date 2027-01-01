@@ -415,8 +415,6 @@ export const PromptInput = React.memo(function PromptInput({
   const disarmChord = chord.disarm;
   const mountedSessionInitRef = useRef(false);
   const prevSessionKeyRef = useRef(sessionKey);
-  const sessionSwitchTokenRef = useRef(0);
-  const sessionSwitchPendingRef = useRef<number | null>(null);
   const syncSessionSlot = useCallback(
     (nextSessionKey: string | undefined, nextBinding: DraftBinding | undefined): void => {
       const previousKey = prevSessionKeyRef.current;
@@ -686,18 +684,9 @@ export const PromptInput = React.memo(function PromptInput({
     readCanHandleInputRef,
     isHistorySearchActive: () => historySearchRef.current.isActive(),
     acceptHistorySearch: () => historySearchRef.current.accept(),
-    onForceSend: () => {
-      if (sessionSwitchPendingRef.current !== null) return;
-      triggerForceSendRef.current();
-    },
-    onInsertNewline: () => {
-      if (sessionSwitchPendingRef.current !== null) return;
-      commitState(insertAt(stateRef.current, "\n"));
-    },
-    onCopySelection: () => {
-      if (sessionSwitchPendingRef.current !== null) return;
-      copySelectedTextRef.current();
-    },
+    onForceSend: () => triggerForceSendRef.current(),
+    onInsertNewline: () => commitState(insertAt(stateRef.current, "\n")),
+    onCopySelection: () => copySelectedTextRef.current(),
   });
 
   useInput(
@@ -706,9 +695,6 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
       if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
-        return;
-      }
-      if (sessionSwitchPendingRef.current !== null) {
         return;
       }
       syncSessionSlotRef.current();
@@ -796,20 +782,7 @@ export const PromptInput = React.memo(function PromptInput({
         ...(onIdleNavigate ? { onIdleNavigate } : {}),
         ...(onRecallQueued ? { onRecallQueued } : {}),
         ...(onFocusQueue ? { onFocusQueue } : {}),
-        ...(onSwitchSession
-          ? {
-              onSwitchSession,
-              onSessionSwitched: () => {
-                const token = ++sessionSwitchTokenRef.current;
-                sessionSwitchPendingRef.current = token;
-                queueMicrotask(() => {
-                  if (sessionSwitchPendingRef.current === token) {
-                    sessionSwitchPendingRef.current = null;
-                  }
-                });
-              },
-            }
-          : {}),
+        ...(onSwitchSession ? { onSwitchSession } : {}),
         onOpenSwitcher,
         ...(onOpenHelp ? { onOpenHelp } : {}),
         ...(onNotice ? { onNotice } : {}),
@@ -823,9 +796,6 @@ export const PromptInput = React.memo(function PromptInput({
   usePaste(
     (text) => {
       if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
-        return;
-      }
-      if (sessionSwitchPendingRef.current !== null) {
         return;
       }
       syncSessionSlotRef.current();

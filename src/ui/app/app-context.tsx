@@ -68,6 +68,7 @@ export interface AppActionsContextValue {
   readonly showStatusNotice: (message: string) => void;
   readonly handleCopySelection: (text: string) => void;
   readonly readOwner: () => InteractionOwner;
+  readonly isSessionSwitchPending: () => boolean;
   readonly dispatch: (event: InteractionEvent) => readonly UiEffect[];
   readonly readCanHandlePromptInput: () => boolean;
   readonly readIsTurnRunning: () => boolean;

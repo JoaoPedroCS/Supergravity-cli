@@ -38,6 +38,7 @@ export interface TerminalLayoutOptions {
   activity: ActiveSessionActivity | null;
   activeQueueLength: number;
   queueFocused?: boolean;
+  isInputSuppressed?: () => boolean;
 }
 
 export function useTerminalLayout({
@@ -60,12 +61,14 @@ export function useTerminalLayout({
   activity,
   activeQueueLength,
   queueFocused = false,
+  isInputSuppressed,
 }: TerminalLayoutOptions) {
-  useRedraw(terminalModes);
+  useRedraw(terminalModes, isInputSuppressed);
   useSuspendKey(
     terminalModes,
     () => store.listSessions().some((session) => isSessionTurnRunning(session.status)),
     showStatusNotice,
+    isInputSuppressed,
   );
 
   const promptMetrics = useBoxMetrics(promptBoxRef);
@@ -109,6 +112,7 @@ export function useExitNotice(options: {
   overlayOpen: boolean;
   askOpen: boolean;
   readOwner: () => InteractionOwner;
+  isInputSuppressed?: () => boolean;
   queuedPromptCount: number;
   activeBackgroundTaskCount: number;
   promptRef: React.RefObject<PromptInputHandle | null>;

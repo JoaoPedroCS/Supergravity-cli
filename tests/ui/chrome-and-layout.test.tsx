@@ -904,12 +904,43 @@ describe("direct session switching and jump-to-attention (real <App />)", () => 
     });
     await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
 
+    // Give Alpha an Alt+S stash alongside its active draft, switch to Beta, then send Alt+1 + Ctrl+C in one chunk.
+    await act(async () => {
+      tty.stdin.write("\u001bs");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && !f.includes("> alpha draft"));
+    await typeUntil(tty, "alpha stash", (f) => f.includes("> alpha stash"));
+    await act(async () => {
+      tty.stdin.write("\u001bs");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha") && f.includes("> alpha draft"));
+
     await act(async () => {
       tty.stdin.write("\u001b2\r");
     });
     await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && f.includes("> beta draft"));
     expect(store.getActiveSessionId()).toBe(s2.sessionId);
     expect(client.sendPrompt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tty.stdin.write("\u001b1\u0003");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Alpha"));
+    expect(store.getActiveSessionId()).toBe(s1.sessionId);
+    expect(tty.getLastFrame()).toContain("> alpha draft");
+    await act(async () => {
+      tty.stdin.write("\u001bs");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("> alpha stash"));
+    await act(async () => {
+      tty.stdin.write("\u001bs");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("> alpha draft"));
+
+    await act(async () => {
+      tty.stdin.write("\u001b2");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Beta") && f.includes("> beta draft"));
 
     await act(async () => {
       tty.stdin.write("\u0015");

@@ -297,7 +297,6 @@ export interface PromptKeyDispatchDeps {
   onRecallQueued?: () => boolean;
   onFocusQueue?: () => boolean;
   onSwitchSession?: (request: SessionSwitchRequest) => boolean;
-  onSessionSwitched?: () => void;
   onOpenSwitcher: () => void;
   onOpenHelp?: () => void;
   onNotice?: (message: string) => void;
@@ -464,9 +463,7 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       deps.onFocusQueue?.();
       return;
     case "switch_session":
-      if (deps.onSwitchSession?.(action.request)) {
-        deps.onSessionSwitched?.();
-      }
+      deps.onSwitchSession?.(action.request);
       return;
     case "yank": {
       const yanked = yankLatest(deps.killRef.current, current);
