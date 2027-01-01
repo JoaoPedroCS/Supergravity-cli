@@ -3262,6 +3262,15 @@ describe("PromptInput @ mention ranking, dirty boost, and match highlighting", (
 });
 
 describe("PromptInput $ skills picker and placeholder hints", () => {
+  it("recalls a literal stash over an identical skill history entry", async () => {
+    const h = await renderInput({
+      availableCommands: [{ name: "deslop", description: "Clean up code" }],
+      historyEntries: ["$deslop"],
+    });
+    await h.press(paste("$deslop"), "\u001bs", UP, "\r");
+    expect(h.submits()).toEqual([["$deslop"]]);
+  });
+
   it("opens on leading $, fuzzy-filters advertised skills, prefills on Tab or hinted args, submits /<name> on Enter, and ignores dollar text, paste, and shell", async () => {
     const onRunCommand = vi.fn(() => true);
     const skills: AvailableCommand[] = [

@@ -401,7 +401,7 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
           const history = deps.historyEntries;
           const duplicateOfNewest =
             stash !== null && stash.images.length === 0 && stash.pastes.length === 0 && stash.value === history.at(-1);
-          entries = stash === null || duplicateOfNewest ? history : [...history, stash];
+          entries = stash === null ? history : [...(duplicateOfNewest ? history.slice(0, -1) : history), stash];
         }
         const step = stepHistory(current, direction, deps.historyNavRef.current, entries);
         if (step) {
