@@ -54,6 +54,7 @@ export interface MainPromptProps {
   shellSessions?: Map<string, SessionShellState>;
   onRunCommand?: (command: string) => boolean;
   onEscape?: () => boolean;
+  onEscapeIdle?: () => void;
   readCanHandleInput?: () => boolean;
   readIsTurnRunning?: () => boolean;
   consumePriorKey?: () => boolean;
@@ -80,6 +81,7 @@ export function MainPrompt({
   shellSessions,
   onRunCommand,
   onEscape,
+  onEscapeIdle,
   readCanHandleInput,
   readIsTurnRunning,
   consumePriorKey,
@@ -125,6 +127,7 @@ export function MainPrompt({
       {...(shellSessions ? { shellSessions } : {})}
       {...(onRunCommand ? { onRunCommand } : {})}
       {...(onEscape ? { onEscape } : {})}
+      {...(onEscapeIdle ? { onEscapeIdle } : {})}
       {...(readCanHandleInput ? { readCanHandleInput } : {})}
       {...(readIsTurnRunning ? { readIsTurnRunning } : {})}
       {...(consumePriorKey ? { consumePriorKey } : {})}

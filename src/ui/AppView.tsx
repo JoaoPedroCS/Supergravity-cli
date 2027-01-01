@@ -186,6 +186,8 @@ export function AppView({
               readCanHandleInput={ctx.readCanHandlePromptInput}
               isTurnRunning={false}
               availableCommands={EMPTY_COMMANDS}
+              onEscape={ctx.handlePromptEscape}
+              onEscapeIdle={ctx.handlePromptEscapeIdle}
               maxRows={Math.max(
                 promptRestRows(localConfig.chrome),
                 rows - bannerHeight - noSessionBannerRows(columns) - (footerNotice ? 1 : 0),
@@ -305,6 +307,7 @@ export function AppView({
       shellSessions={shellSessions}
       onRunCommand={ctx.handleRunLocalCommand}
       onEscape={ctx.handlePromptEscape}
+      onEscapeIdle={ctx.handlePromptEscapeIdle}
     />
   );
 

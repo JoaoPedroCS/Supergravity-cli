@@ -96,7 +96,7 @@ import {
 } from "../../src/ui/slash-menu-layout.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
+import { pressEsc, renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
 import { render as inkRender, renderToString, Text } from "ink";
 import { PassThrough } from "node:stream";
 import { resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
@@ -2956,6 +2956,73 @@ describe("banner height", () => {
     expect(bannerLines).toHaveLength(3);
     expect(bannerLines.at(-1)).toContain("…");
     expect(lines.join("\n")).not.toContain("Error:");
+  });
+
+  it("dismisses a lingering banner on Esc only when the prompt is idle and empty, in both session and no-session layouts", async () => {
+    const tty = await mountLayoutApp(80, 20, { entries: [] }, { startupWarning: "Lingering banner notice" });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Lingering banner notice"));
+
+    await typeUntil(tty, "/mo", (f) => f.includes("> /mo") && f.includes("▎ /model"));
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("▎ /model"));
+    expect(tty.getLastFrame()).toContain("Lingering banner notice");
+
+    await act(async () => {
+      tty.stdin.write("\u001b[1;2D");
+    });
+    await pressEsc(tty.stdin);
+    await flushMicrotasks();
+    expect(tty.getLastFrame()).toContain("Lingering banner notice");
+
+    await pressEsc(tty.stdin);
+    await flushMicrotasks();
+    expect(tty.getLastFrame()).toContain("Lingering banner notice");
+
+    await act(async () => {
+      tty.stdin.write("\u0005");
+    });
+    await act(async () => {
+      tty.stdin.write("\u0015");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("> /mo") && !f.includes("> o"));
+
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Lingering banner notice"));
+
+    const runningClient = layoutClient();
+    const runningTty = await mountLayoutApp(
+      80,
+      20,
+      { status: "thinking", activeTurn: assistantEntry({ id: "turn-1", text: "" }), entries: [] },
+      { startupWarning: "Running turn banner", client: runningClient },
+    );
+    await waitForFrame(runningTty.getLastFrame, (f) => f.includes("Running turn banner"));
+    await pressEsc(runningTty.stdin);
+    await waitForFrame(runningTty.getLastFrame, (f) => f.includes("Interrupting…"));
+    expect(runningClient.cancelTurn).toHaveBeenCalledTimes(1);
+
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const noSessionTty = await renderTty(
+      React.createElement(App, {
+        store,
+        client: layoutClient(),
+        workspaceRoot: wsRoot("/workspace/app"),
+        startupWarning: "Sessionless banner",
+      }),
+      { columns: 80, rows: 16 },
+    );
+    mountedApps.push(noSessionTty);
+    await waitForFrame(noSessionTty.getLastFrame, (f) => f.includes("Sessionless banner"));
+    await typeUntil(noSessionTty, "hi", (f) => f.includes("> hi"));
+    await pressEsc(noSessionTty.stdin);
+    await flushMicrotasks();
+    expect(noSessionTty.getLastFrame()).toContain("Sessionless banner");
+    await act(async () => {
+      noSessionTty.stdin.write("\u0015");
+    });
+    await waitForFrame(noSessionTty.getLastFrame, (f) => !f.includes("> hi"));
+    await pressEsc(noSessionTty.stdin);
+    await waitForFrame(noSessionTty.getLastFrame, (f) => !f.includes("Sessionless banner"));
   });
 });
 

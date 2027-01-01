@@ -470,6 +470,9 @@ export function useAppController(props: AppProps) {
     (): boolean => dispatch({ kind: "prompt_escape", localConsumed: false }).length > 0,
     [dispatch],
   );
+  const handlePromptEscapeIdle = useCallback(() => {
+    setBannerError(null);
+  }, [setBannerError]);
   const handleSelectPermission = useCallback(
     (optionId: string, shown: PendingPermission) => {
       dispatch({
@@ -655,6 +658,7 @@ export function useAppController(props: AppProps) {
       handleShellActiveChange,
       chordController,
       handlePromptEscape,
+      handlePromptEscapeIdle,
       handleRunLocalCommand: promptCtrl.handleRunLocalCommand,
       handleSelectPermission,
       handleCancelPermission,
@@ -705,6 +709,7 @@ export function useAppController(props: AppProps) {
       handleShellActiveChange,
       chordController,
       handlePromptEscape,
+      handlePromptEscapeIdle,
       promptCtrl.handleRunLocalCommand,
       handleSelectPermission,
       handleCancelPermission,

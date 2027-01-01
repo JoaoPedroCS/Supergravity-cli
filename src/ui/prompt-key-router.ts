@@ -304,7 +304,7 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
         return;
       }
       if (deps.onEscape) {
-        if (!deps.onEscape()) {
+        if (!deps.onEscape() && isEmptyPromptInput(deps.stateRef.current)) {
           deps.onEscapeIdle?.();
         }
         return;

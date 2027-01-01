@@ -73,6 +73,7 @@ export interface AppActionsContextValue {
   readonly handleShellActiveChange: (active: boolean, options?: { restore?: boolean }) => void;
   readonly chordController: PromptChordController;
   readonly handlePromptEscape: () => boolean;
+  readonly handlePromptEscapeIdle: () => void;
   readonly handleRunLocalCommand: (command: string) => boolean;
   readonly handleSelectPermission: (optionId: string, shown: PendingPermission) => void;
   readonly handleCancelPermission: (shown: PendingPermission) => void;
