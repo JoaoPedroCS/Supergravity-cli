@@ -51,7 +51,8 @@ export function usePromptQueue({
   send,
   cancelTurn,
 }: {
-  store: Pick<SessionStore, "getSession" | "subscribeBadges" | "subscribeActive">;
+  store: Pick<SessionStore, "getSession" | "subscribeBadges" | "subscribeActive"> &
+    Partial<Pick<SessionStore, "subscribeTranscriptDrops">>;
   send: (sessionId: SessionId, prompt: QueuedPrompt) => Promise<boolean>;
   cancelTurn?: (sessionId: SessionId) => Promise<void> | void;
 }): PromptQueue {
@@ -59,10 +60,11 @@ export function usePromptQueue({
   const queuesRef = useRef<PromptQueues>(queues);
   const [pausedSessions, setPausedSessions] = useState<ReadonlySet<SessionId>>(() => new Set());
   const pausedRef = useRef<ReadonlySet<SessionId>>(pausedSessions);
-  const inFlightRef = useRef(new Set<SessionId>());
+  const inFlightRef = useRef<Map<SessionId, number>>(new Map());
   const pendingForceSendRef = useRef<Map<SessionId, QueuedPrompt>>(new Map());
   const clearGenRef = useRef<Map<SessionId, number>>(new Map());
   const nextIdRef = useRef(0);
+  const nextFlightRef = useRef(0);
   const mountedRef = useRef(true);
   const sendRef = useRef(send);
   sendRef.current = send;
@@ -94,21 +96,37 @@ export function usePromptQueue({
 
   const flushRef = useRef<() => void>(() => {});
 
+  const pruneClosedSession = useCallback(
+    (sessionId: SessionId) => {
+      clearGenRef.current.set(sessionId, (clearGenRef.current.get(sessionId) ?? 0) + 1);
+      pendingForceSendRef.current.delete(sessionId);
+      inFlightRef.current.delete(sessionId);
+      setPausedState(sessionId, false);
+      if (queuesRef.current.has(sessionId)) {
+        commit(sessionId, []);
+      }
+    },
+    [commit, setPausedState],
+  );
+
   const dispatchPrompt = useCallback(
     (sessionId: SessionId, prompt: QueuedPrompt) => {
       const stamped: QueuedPrompt = prompt.id !== undefined ? prompt : { ...prompt, id: ++nextIdRef.current };
       const gen = clearGenRef.current.get(sessionId) ?? 0;
-      inFlightRef.current.add(sessionId);
+      const flight = ++nextFlightRef.current;
+      inFlightRef.current.set(sessionId, flight);
       void sendRef
         .current(sessionId, stamped)
         .catch(() => false)
         .then((ok) => {
-          inFlightRef.current.delete(sessionId);
+          if (inFlightRef.current.get(sessionId) === flight) {
+            inFlightRef.current.delete(sessionId);
+          }
           if (!mountedRef.current) return;
+          if ((clearGenRef.current.get(sessionId) ?? 0) !== gen || !store.getSession(sessionId)) {
+            return;
+          }
           if (!ok) {
-            if (!store.getSession(sessionId) || (clearGenRef.current.get(sessionId) ?? 0) !== gen) {
-              return;
-            }
             setPausedState(sessionId, true);
             commit(sessionId, [stamped, ...(queuesRef.current.get(sessionId) ?? [])]);
             return;
@@ -130,16 +148,32 @@ export function usePromptQueue({
   );
 
   const flush = useCallback(() => {
-    if (pendingForceSendRef.current.size === 0 && queuesRef.current.size === 0) {
+    if (
+      pendingForceSendRef.current.size === 0 &&
+      queuesRef.current.size === 0 &&
+      pausedRef.current.size === 0 &&
+      inFlightRef.current.size === 0
+    ) {
       return;
+    }
+
+    const tracked = new Set<SessionId>([
+      ...pendingForceSendRef.current.keys(),
+      ...queuesRef.current.keys(),
+      ...pausedRef.current,
+      ...inFlightRef.current.keys(),
+    ]);
+    for (const sessionId of tracked) {
+      if (!store.getSession(sessionId)) {
+        pruneClosedSession(sessionId);
+      }
     }
 
     for (const [sessionId, pending] of [...pendingForceSendRef.current.entries()]) {
       if (inFlightRef.current.has(sessionId)) continue;
       const session = store.getSession(sessionId);
       if (!session) {
-        clearGenRef.current.set(sessionId, (clearGenRef.current.get(sessionId) ?? 0) + 1);
-        pendingForceSendRef.current.delete(sessionId);
+        pruneClosedSession(sessionId);
         continue;
       }
       if (!isSessionBusy(session.status)) {
@@ -149,32 +183,39 @@ export function usePromptQueue({
       }
     }
 
-    for (const [sessionId, items] of queuesRef.current) {
+    for (const [sessionId, items] of [...queuesRef.current.entries()]) {
+      const session = store.getSession(sessionId);
+      if (!session) {
+        pruneClosedSession(sessionId);
+        continue;
+      }
       if (items.length === 0 || inFlightRef.current.has(sessionId)) continue;
       if (pausedRef.current.has(sessionId)) continue;
       if (pendingForceSendRef.current.has(sessionId)) continue;
-      const session = store.getSession(sessionId);
-      if (!session) {
-        clearGenRef.current.set(sessionId, (clearGenRef.current.get(sessionId) ?? 0) + 1);
-        pendingForceSendRef.current.delete(sessionId);
-        commit(sessionId, []);
-        continue;
-      }
       if (FLUSH_STATUSES.has(session.status)) dispatchNext(sessionId);
     }
-  }, [store, commit, dispatchNext, dispatchPrompt, setPausedState]);
+  }, [store, dispatchNext, dispatchPrompt, pruneClosedSession, setPausedState]);
   flushRef.current = flush;
 
   useEffect(() => {
     mountedRef.current = true;
     const offBadges = store.subscribeBadges(flush);
     const offActive = store.subscribeActive(flush);
+    const offDrops = store.subscribeTranscriptDrops?.((sessionId) => {
+      queueMicrotask(() => {
+        if (!mountedRef.current) return;
+        if (!store.getSession(sessionId)) {
+          pruneClosedSession(sessionId);
+        }
+      });
+    });
     return () => {
       mountedRef.current = false;
       offBadges();
       offActive();
+      offDrops?.();
     };
-  }, [store, flush]);
+  }, [store, flush, pruneClosedSession]);
 
   const readQueue = useCallback(
     (sessionId: SessionId): readonly QueuedPrompt[] => queuesRef.current.get(sessionId) ?? [],

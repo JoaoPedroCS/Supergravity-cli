@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
+import { createSessionState } from "../../src/store/session-store.js";
 import { App } from "../../src/ui/App.js";
 import type { SessionId } from "../../src/domain/ids.js";
 import { absPath, wsRoot } from "../helpers/ids.js";
@@ -565,6 +566,64 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.key(UP);
     await q.waitFrame(/> \/deslop/);
     expect(q.frame()).not.toMatch(/\d+ queued/);
+  });
+
+  it("prunes paused queues, pending force-sends, and in-flight generations when a session closes before reopening with the same ID", async () => {
+    const q = await mount(2);
+    const [a, b] = q.ids as [SessionId, SessionId];
+    const reopen = async (id: SessionId) => {
+      await act(async () => {
+        q.store.upsertSession(createSessionState(id, absPath("/workspace/app")));
+        q.store.setActiveSession(id);
+      });
+      await flushMicrotasks();
+    };
+
+    // Pause a queued prompt in session a, close a, and reopen the same ID -> paused entry must be gone
+    await q.submit("run-a");
+    await q.expectSent("run-a");
+    await q.submit("paused-entry");
+    await q.waitFrame(/1 queued/);
+    await q.key(ALT_Q);
+    await q.key("p");
+    await q.waitFrame(/1 queued · paused/);
+    await q.finish(a);
+
+    await act(async () => {
+      q.store.removeSession(a);
+    });
+    await vi.waitFor(() => expect(q.store.getActiveSessionId()).toBe(b));
+    await reopen(a);
+    expect(q.frame()).not.toContain("paused-entry");
+    expect(q.frame()).not.toMatch(/\d+ queued/);
+
+    // Close while a queued send is in flight, reopen same ID, then settle the old send as failed -> must not resurrect
+    await q.submit("run-a2");
+    await q.expectSent("run-a2");
+    await q.submit("stale-in-flight");
+    await q.waitFrame(/1 queued/);
+    let rejectStale!: (err: Error) => void;
+    const sendSpy = vi.spyOn(q.client, "sendPrompt").mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectStale = reject;
+        }),
+    );
+    await q.finish(a);
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      q.store.removeSession(a);
+    });
+    await vi.waitFor(() => expect(q.store.getActiveSessionId()).toBe(b));
+    await reopen(a);
+    await act(async () => {
+      rejectStale(new Error("closed session failed"));
+    });
+    await flushMicrotasks();
+    expect(q.frame()).not.toContain("stale-in-flight");
+    expect(q.frame()).not.toMatch(/\d+ queued/);
+    sendSpy.mockRestore();
   });
 });
 
