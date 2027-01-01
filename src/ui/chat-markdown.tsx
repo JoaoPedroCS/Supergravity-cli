@@ -6,6 +6,7 @@ import {
   formatCodeLangHeader,
   formatInlineLineText,
   formatLinkParts,
+  tableCellSegments,
   parseInlineSegments,
   scanFences,
   splitMarkdownBlocks,
@@ -24,6 +25,7 @@ import { supportsHyperlinks } from "./terminal.js";
 export {
   formatCodeLangHeader,
   formatInlineLineText,
+  tableCellSegments,
   parseInlineSegments,
   scanFences,
   splitMarkdownBlocks,
@@ -38,17 +40,23 @@ export {
   type TextSegment,
 };
 
-function renderSegments(
+export function renderSegments(
   segments: readonly TextSegment[],
   linkOptions: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
   semantic: SemanticPalette,
+  resolved = false,
 ): React.ReactNode {
   return segments.map((seg, i) => {
     if (!seg.bold && !seg.italic && !seg.strike && !seg.code && seg.url === undefined) {
       return seg.text;
     }
     const color = seg.code ? semantic.codeInline : seg.url !== undefined ? semantic.link : undefined;
-    const parts = seg.url === undefined ? undefined : formatLinkParts(seg.text, seg.url, linkOptions);
+    const parts =
+      seg.url === undefined
+        ? undefined
+        : resolved
+          ? { text: seg.text }
+          : formatLinkParts(seg.text, seg.url, linkOptions);
     const link = parts && linkOptions.hyperlinksEnabled && !parts.plain;
     const styled = (
       <Text

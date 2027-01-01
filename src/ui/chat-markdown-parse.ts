@@ -192,6 +192,21 @@ function formatLinkText(
   return parts.host === undefined ? parts.text : `${parts.text} (${parts.host})`;
 }
 
+export function tableCellSegments(
+  cell: string,
+  options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
+): TextSegment[] {
+  return parseInlineSegments(cell).flatMap((segment) => {
+    if (segment.url === undefined) return [segment];
+    const parts = formatLinkParts(segment.text, segment.url, options);
+    const { url, ...style } = segment;
+    return [
+      { ...style, text: parts.text, ...(options.hyperlinksEnabled && !parts.plain ? { url } : {}) },
+      ...(parts.host ? [{ text: " (" + parts.host + ")" }] : []),
+    ];
+  });
+}
+
 export function formatInlineLineText(
   line: string,
   options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,

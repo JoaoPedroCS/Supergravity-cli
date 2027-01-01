@@ -5,7 +5,8 @@ import { revealHiddenFormat } from "../util/terminal-text.js";
 import type { AnimationClock } from "./animation-clock.js";
 import {
   formatCodeLangHeader,
-  formatInlineLineText,
+  renderSegments,
+  tableCellSegments,
   renderInlineLine,
   stripTrailingNumberedChoices,
   updateIncrementalMarkdown,
@@ -130,7 +131,7 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
   }
 
   if (block.kind === "table") {
-    const formatCell = (cell: string) => formatInlineLineText(cell, inlineLinkOptions);
+    const formatCell = (cell: string) => tableCellSegments(cell, inlineLinkOptions);
     const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, contentWidth, formatCell);
     if (layout.mode === "cards") {
       return (
@@ -141,13 +142,7 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
             ) : (
               <Text key={`tc-${lIdx}`}>
                 <Text color={semantic.borderSubtle}>{"▎ "}</Text>
-                {line.header ? (
-                  <>
-                    <Text bold>{line.header}</Text>
-                    <Text color={semantic.textMuted}>{": "}</Text>
-                  </>
-                ) : null}
-                {line.value}
+                {renderSegments(line.segments, inlineLinkOptions, semantic, true)}
               </Text>
             ),
           )}
@@ -168,9 +163,9 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
           return (
             <Text key={`tr-${lIdx}`}>
               <Text color={semantic.borderSubtle}>{"│"}</Text>
-              {line.cells.map((cell, cIdx) => (
+              {line.segments.map((cell, cIdx) => (
                 <React.Fragment key={cIdx}>
-                  <Text bold={isHeader}>{` ${cell} `}</Text>
+                  <Text bold={isHeader}> {renderSegments(cell, inlineLinkOptions, semantic, true)} </Text>
                   <Text color={semantic.borderSubtle}>{"│"}</Text>
                 </React.Fragment>
               ))}
@@ -234,10 +229,12 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
 
 export const ThoughtBlock = memo(function ThoughtBlock({
   thought,
+  startedAt,
   label,
   clock,
 }: {
   thought: string;
+  startedAt?: number | undefined;
   label?: string;
   clock?: AnimationClock;
 }): React.JSX.Element {
@@ -246,7 +243,7 @@ export const ThoughtBlock = memo(function ThoughtBlock({
   return (
     <Box flexDirection="column">
       {label === undefined ? (
-        <ThinkingIndicator active={true} clock={clock} />
+        <ThinkingIndicator active={true} startedAt={startedAt} clock={clock} />
       ) : (
         <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
           {label}
@@ -354,20 +351,29 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     isStreaming,
   });
 
+  const tail = entry.blocks.at(-1);
+  const startedAt = tail?.kind === "thought" ? tail.startedAt : undefined;
   const renderPlanItem = (item: EntryRenderItem): React.JSX.Element => {
     switch (item.kind) {
       case "thought":
-        return <ThoughtBlock thought={item.thought} label={item.isLive ? undefined : item.label} clock={clock} />;
+        return (
+          <ThoughtBlock
+            startedAt={startedAt}
+            thought={item.thought}
+            label={item.isLive ? undefined : item.label}
+            clock={clock}
+          />
+        );
       case "thought_summary":
         return item.isLive ? (
-          <ThinkingIndicator active={true} clock={clock} />
+          <ThinkingIndicator startedAt={startedAt} active={true} clock={clock} />
         ) : (
           <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
             {item.label}
           </Text>
         );
       case "focused_thinking":
-        return <ThinkingIndicator active={true} label={item.label} clock={clock} />;
+        return <ThinkingIndicator active={true} startedAt={startedAt} label={item.label} clock={clock} />;
       case "tool_summary": {
         const failed = item.summary.outcome === "failed";
         return (
@@ -398,6 +404,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
       case "tool_call":
         return (
           <ToolCallPill
+            clock={clock}
             toolCall={item.toolCall}
             workspaceRoot={linkOptions.workspaceRoot}
             fileIcons={linkOptions.fileIcons}

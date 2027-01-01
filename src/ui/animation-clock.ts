@@ -20,6 +20,8 @@ export class AnimationClock {
   private readonly intervalMs: number;
   private readonly enabled: boolean | (() => boolean);
   private readonly listeners = new Set<() => void>();
+  private timed = 0;
+  private cadence = 0;
   private tick = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -45,48 +47,34 @@ export class AnimationClock {
   }
 
   sync(): void {
-    const wasRunning = this.timer !== null;
-    if (this.listeners.size > 0 && this.isEnabled()) {
-      this.start();
-    } else {
-      this.stop();
-    }
-    if (wasRunning !== (this.timer !== null)) {
-      for (const listener of this.listeners) {
-        listener();
-      }
-    }
+    const previous = this.cadence;
+    this.schedule();
+    if (previous !== this.cadence) for (const listener of this.listeners) listener();
   }
 
-  subscribe(listener: () => void): () => void {
-    let unsubscribed = false;
+  subscribe(listener: () => void, timed = false): () => void {
     this.listeners.add(listener);
-    if (this.listeners.size === 1 && this.isEnabled()) {
-      this.start();
-    }
-
+    if (timed) this.timed++;
+    this.schedule();
     return () => {
-      if (unsubscribed) {
-        return;
-      }
-      unsubscribed = true;
-      this.listeners.delete(listener);
-      if (this.listeners.size === 0) {
-        this.stop();
-      }
+      if (!this.listeners.delete(listener)) return;
+      if (timed) this.timed--;
+      this.schedule();
     };
   }
 
-  private start(): void {
-    if (this.timer !== null) {
-      return;
-    }
+  private schedule(): void {
+    const interval = this.listeners.size === 0 ? 0 : this.isEnabled() ? this.intervalMs : this.timed ? 1000 : 0;
+    if (interval === this.cadence) return;
+    this.stop();
+    this.cadence = interval;
+    if (!interval) return;
     this.timer = setInterval(() => {
       this.tick += 1;
       for (const listener of this.listeners) {
         listener();
       }
-    }, this.intervalMs);
+    }, interval);
     this.timer.unref?.();
   }
 
@@ -110,18 +98,21 @@ export function setReducedMotion(reduced: boolean): void {
   sharedAnimationClock.sync();
 }
 
-export function useAnimationTick(active: boolean, clock: AnimationClock = sharedAnimationClock): number {
+export function useAnimationTick(active: boolean, clock: AnimationClock = sharedAnimationClock, timed = false): number {
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       if (!active) {
         return () => {};
       }
-      return clock.subscribe(onStoreChange);
+      return clock.subscribe(onStoreChange, timed);
     },
-    [clock, active],
+    [clock, active, timed],
   );
 
-  const getSnapshot = useCallback(() => (active && clock.isEnabled() ? clock.getTick() : 0), [clock, active]);
+  const getSnapshot = useCallback(
+    () => (active && (timed || clock.isEnabled()) ? clock.getTick() : 0),
+    [clock, active, timed],
+  );
 
   return useSyncExternalStore(subscribe, getSnapshot, () => 0);
 }

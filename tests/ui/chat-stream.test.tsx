@@ -47,6 +47,8 @@ import {
 } from "../../src/ui/chat-markdown.js";
 import { cleanTranscriptText } from "../../src/util/terminal-text.js";
 import { markdownDocArb, PROPERTY_RUNS, PROPERTY_SEED } from "../helpers/terminal-text-arb.js";
+import { ToolCallPill } from "../../src/ui/ToolCallRow.js";
+import { tableCellSegments } from "../../src/ui/chat-markdown-parse.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
 import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
 import {
@@ -2100,11 +2102,145 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
         [4, "diffAdd", "+new"],
       ],
     ],
+    ...(
+      [
+        "go func",
+        "rust fn",
+        "c int",
+        "cpp namespace",
+        "java class",
+        "jsx const",
+        "tsx const",
+        "ruby def",
+        "php function",
+        "swift guard",
+        "kotlin fun",
+        "dockerfile FROM",
+        "makefile include",
+      ] as const
+    ).map((entry) => {
+      const [lang, keyword] = entry.split(" ");
+      return [lang!, lang!, [keyword!], [[0, "keyword", keyword!]]] as [
+        string,
+        string,
+        string[],
+        [number, string, string][],
+      ];
+    }),
+    ["markdown", "md", ["## Title"], [[0, "keyword", "## Title"]]],
     ["unknown fence tags stay plain", "brainfuck", ["const x = 1;"], [[0, "plain", "const x = 1;"]]],
   ])("tokenizes %s", (_name, lang, lines, expected) => {
     const tokens = tokenizeCodeLines(lines, lang, "truecolor");
     for (const [line, kind, text] of expected) {
       expect(tokens[line]).toContainEqual({ kind, text });
+    }
+  });
+
+  it.each(["truecolor", "none"] as const)(
+    "shows elapsed time on live tools and thoughts, stops on completion and unmount (%s)",
+    async (colorMode) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      vi.setSystemTime(12000);
+      let reducedMotion = colorMode === "none";
+      const clock = new AnimationClock({ intervalMs: 100, enabled: () => !reducedMotion });
+      const view = (active: boolean) => (
+        <ThemeProvider modelId="gemini-4-neon" colorMode={colorMode}>
+          <ThinkingIndicator active={active} startedAt={9000} clock={clock} />
+          <ToolCallPill
+            toolCall={tool("reading", { startedAt: 10000, status: active ? "pending" : "completed" })}
+            width={80}
+            fileIcons="unicode"
+            chatDetail="detailed"
+            clock={clock}
+          />
+        </ThemeProvider>
+      );
+      const inst = await mount(view(true));
+      expect(stripAnsi(frameOf(inst))).toContain("3s");
+      expect(stripAnsi(frameOf(inst))).toContain("2s");
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(stripAnsi(frameOf(inst))).toContain("5s");
+      reducedMotion = true;
+      await act(async () => {
+        clock.sync();
+        vi.advanceTimersByTime(1000);
+      });
+      expect(stripAnsi(frameOf(inst))).toContain("6s");
+      await act(async () => inst.rerender(view(false)));
+      expect(stripAnsi(frameOf(inst))).not.toMatch(/\d+s/);
+      expect(clock.getSubscriberCount()).toBe(0);
+      await act(async () => inst.rerender(view(true)));
+      await act(async () => inst.unmount());
+      expect(clock.isRunning()).toBe(false);
+    },
+  );
+
+  it("keeps multiline syntax state within each block, including long unterminated strings", () => {
+    for (const [lang, quote, keyword] of [
+      ["tsx", "`", "const"],
+      ["py", "'''", "def"],
+      ["python", '"""', "def"],
+    ] as const) {
+      const lines = [quote + "start", "", "continued" + quote + " " + keyword, "x"];
+      const result = tokenizeCodeLines(lines, lang, "truecolor");
+      expect(result[2]?.[0]).toEqual({ kind: "string", text: "continued" + quote });
+      expect(result[2]).toContainEqual({ kind: "keyword", text: keyword });
+      const long = quote + "x\\".repeat(100000);
+      expect(tokenizeCodeLines([long, "more"], lang, "truecolor")[1]).toEqual([{ kind: "string", text: "more" }]);
+      expect(tokenizeCodeLines([keyword], lang, "truecolor")[0]?.[0]?.kind).toBe("keyword");
+    }
+  });
+
+  it("keeps rendered, selected and virtual table rows aligned after resize", async () => {
+    const text = "| Key | Info |\n| --- | --- |\n| **界** | ~~old~~ [read](https://example.org) |";
+    const entry = assistantEntry({ id: "table-alignment", text });
+    const ref = React.createRef<DOMElement>();
+    const view = (width: number) => (
+      <Box ref={ref} width={width} flexDirection="column">
+        <FormattedMarkdown
+          text={text}
+          contentWidth={width}
+          linkOptions={{ hyperlinksEnabled: false, fileIcons: "unicode", chatDetail: "detailed" }}
+        />
+      </Box>
+    );
+    const inst = await mount(view(64));
+    for (const width of [64, 14, 64]) {
+      await act(async () => inst.rerender(view(width)));
+      const rendered = plainLines(inst).map((l) => l.trimEnd());
+      expect(extractVisibleLinesFromViewport(ref.current)).toEqual(rendered);
+      expect(
+        estimateEntryRows(entry, width + 2, { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false }),
+      ).toBe(rendered.length + 1);
+      expect(rendered.join("")).toContain("界");
+    }
+    expect(findTranscriptMatches([entry], "example.org", "text")).toHaveLength(1);
+    expect(findTranscriptMatches([entry], "~~old~~", "text")).toHaveLength(0);
+  });
+
+  it("keeps styled segments and link fallback across table widths", () => {
+    for (const hyperlinksEnabled of [true, false]) {
+      const format = (cell: string) => tableCellSegments(cell, { hyperlinksEnabled });
+      const body = "**bold** ~~old~~ `界` [site](https://example.org)";
+      for (const width of [100, 14]) {
+        const layout = layoutMarkdownTable(["Name", "Text"], ["left", "right"], [["one", body]], width, format);
+        const spans =
+          layout.mode === "grid"
+            ? layout.lines.flatMap((l) => (l.kind === "row" ? l.segments.flat() : []))
+            : layout.lines.flatMap((l) => l.segments);
+        expect(spans).toContainEqual(expect.objectContaining({ text: "bold", bold: true }));
+        expect(spans).toContainEqual(expect.objectContaining({ text: "old", strike: true }));
+        expect(spans).toContainEqual(expect.objectContaining({ text: "界", code: true }));
+        expect(spans.some((s) => s.url === "https://example.org")).toBe(hyperlinksEnabled);
+        const visible = spans.map((s) => s.text).join("");
+        expect(visible.includes("https://example.org")).toBe(!hyperlinksEnabled);
+        expect(layout.totalRows).toEqual(layout.lines.length);
+      }
     }
   });
 

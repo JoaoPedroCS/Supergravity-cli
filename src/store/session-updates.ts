@@ -370,6 +370,9 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
   const existingIndex = turn.toolCalls.findIndex((tc) => tc.toolCallId === toolCallId);
   const existing = existingIndex >= 0 ? turn.toolCalls[existingIndex] : undefined;
   const updatedRecord = safeToolCall(parseToolCall(u, existing), existing);
+  const now = ctx.isReplaying ? undefined : ctx.now?.();
+  if (u.sessionUpdate === "tool_call" && updatedRecord.startedAt === undefined && now !== undefined)
+    updatedRecord.startedAt = now;
   const toolCalls =
     existingIndex >= 0
       ? turn.toolCalls.map((tc, i) => (i === existingIndex ? updatedRecord : tc))
@@ -391,8 +394,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     activeTurn: {
       ...turn,
       toolCalls,
-      blocks:
-        existingIndex >= 0 ? turn.blocks : appendTurnBlock(turn.blocks, { kind: "tool_call", toolCallId }, ctx.now?.()),
+      blocks: existingIndex >= 0 ? turn.blocks : appendTurnBlock(turn.blocks, { kind: "tool_call", toolCallId }, now),
     },
   };
 };

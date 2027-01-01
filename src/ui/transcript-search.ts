@@ -1,7 +1,12 @@
 import { toolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import { isHiddenToolCall, userBubbleText } from "./ChatEntryView.js";
-import { formatInlineLineText, scanFences, stripTrailingNumberedChoices } from "./chat-markdown.js";
+import {
+  tableCellSegments,
+  formatInlineLineText,
+  splitMarkdownBlocks,
+  stripTrailingNumberedChoices,
+} from "./chat-markdown.js";
 import { toolCallHeader } from "./ToolCallRow.js";
 import { buildToolCallDocument } from "./tool-call-view.js";
 
@@ -83,9 +88,28 @@ function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[
     if (b.kind !== "text" && b.kind !== "thought") return;
     const block = "blk-" + b.kind + "-" + index;
     const text = strip && index === lastText ? stripTrailingNumberedChoices(b.text) : b.text;
-    const segments = b.kind === "thought" ? [{ kind: "thought", lines: text.trim().split(/\r?\n/) }] : scanFences(text);
+    const segments =
+      b.kind === "thought"
+        ? [{ kind: "thought" as const, lines: text.trim().split(/\r?\n/) }]
+        : splitMarkdownBlocks(text);
     let line = 0;
     for (const segment of segments) {
+      if (segment.kind === "table") {
+        for (const row of [segment.headers, ...segment.rows]) {
+          const visible = row
+            .map((cell) =>
+              tableCellSegments(cell, {
+                workspaceRoot: options.workspaceRoot,
+                hyperlinksEnabled: Boolean(options.hyperlinksEnabled),
+              })
+                .map((s) => s.text)
+                .join(""),
+            )
+            .join(" │ ");
+          lines.push({ part: b.kind, block, line: line++, text: visible.toLowerCase() });
+        }
+        continue;
+      }
       for (const raw of segment.lines) {
         const visible =
           segment.kind === "text"

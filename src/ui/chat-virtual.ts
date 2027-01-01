@@ -12,6 +12,7 @@ import {
 import {
   formatCodeLangHeader,
   formatInlineLineText,
+  tableCellSegments,
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
   updateIncrementalMarkdown,
@@ -65,7 +66,7 @@ function estimateMarkdownBlockRows(
 
   if (block.kind === "table") {
     const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, innerWidth, (cell) =>
-      formatInlineLineText(cell, linkOpts),
+      tableCellSegments(cell, linkOpts),
     );
     return layout.totalRows;
   }
@@ -495,7 +496,7 @@ function* iterateMarkdownPlainLines(
 
     if (block.kind === "table") {
       const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, innerWidth, (cell) =>
-        formatInlineLineText(cell, linkOpts),
+        tableCellSegments(cell, linkOpts),
       );
       if (layout.mode === "cards") {
         for (const line of yieldArray(layout.lines, reverse)) {

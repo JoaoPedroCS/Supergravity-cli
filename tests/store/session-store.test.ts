@@ -1029,6 +1029,7 @@ describe("SessionStore", () => {
       store.upsertSession(makeSession("s"));
       store.beginTurn(sid("s"), "first");
       store.applySessionUpdate(sid("s"), { sessionUpdate: "tool_call", ...toolCall });
+      const startedAt = store.getSession(sid("s"))?.activeTurn?.toolCalls[0]?.startedAt;
       store.completeTurn(sid("s"), stopReason);
 
       store.beginTurn(sid("s"), "follow-up");
@@ -1039,7 +1040,7 @@ describe("SessionStore", () => {
       const session = store.getSession(sid("s"))!;
       expect(session.activeTurn?.toolCalls ?? []).toEqual([]);
       const turn1Call = session.entries.flatMap((e) => e.toolCalls).find((c) => c.toolCallId === toolCall.toolCallId);
-      expect(turn1Call).toMatchObject({ status: expectedStatus, rawOutput: expectedRawOutput });
+      expect(turn1Call).toMatchObject({ status: expectedStatus, rawOutput: expectedRawOutput, startedAt });
     },
   );
 
@@ -1798,6 +1799,25 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
       expect(replayedThought.startedAt).toBeUndefined();
       expect(replayedThought.endedAt).toBeUndefined();
     }
+  });
+
+  it("timestamps live tool starts once and never synthesizes replay times", () => {
+    let now = 1234;
+    const store = new SessionStore({ now: () => now });
+    const id = sid("timed");
+    store.upsertSession(makeSession("timed"));
+    store.beginTurn(id, "start");
+    const call = { sessionUpdate: "tool_call", toolCallId: "a", name: "read_file", status: "in_progress" };
+    store.applySessionUpdate(id, call);
+    now = 9999;
+    store.applySessionUpdate(id, call);
+    store.applySessionUpdate(id, { ...call, sessionUpdate: "tool_call_update", status: "completed" });
+    expect(store.getSession(id)?.activeTurn?.toolCalls[0]?.startedAt).toBe(1234);
+    store.completeTurn(id, "end_turn");
+    store.beginLoad(id);
+    store.applySessionUpdate(id, call);
+    expect(store.getSession(id)?.activeTurn?.toolCalls[0]).toBeDefined();
+    expect(store.getSession(id)?.activeTurn?.toolCalls[0]?.startedAt).toBeUndefined();
   });
 
   it("captures bounded tool call diffs and precomputes oversized diffs above 64KB", () => {
