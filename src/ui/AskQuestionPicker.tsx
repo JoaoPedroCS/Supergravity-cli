@@ -191,6 +191,9 @@ function AskQuestionStep({
     }
 
     if (isMultiSelect && input === " ") {
+      if (key.eventType === "repeat") {
+        return;
+      }
       toggleOption(focused);
       return;
     }
@@ -206,6 +209,9 @@ function AskQuestionStep({
       if (typed !== null) edit(typed, key, false);
       else if (!key.return && !/^[\r\n]+$/.test(input)) return edit(input, key, true);
 
+      if (key.eventType === "repeat") {
+        return;
+      }
       const now = performance.now();
       if (now - shownAtRef.current < ASK_QUESTION_ENTER_GUARD_MS) {
         shownAtRef.current = now;

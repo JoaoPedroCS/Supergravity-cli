@@ -1253,8 +1253,14 @@ describe("AskQuestionPicker", () => {
       });
       await picker.run(ENTER, { quiet: true });
       now += ASK_QUESTION_ENTER_GUARD_MS;
+      await picker.run("\u001b[13;1:2u", { sees: ["[x] A", "[x] B", "Other: C"], quiet: true });
+      await picker.run("\u001b[1;1:2A", "\u001b[32;1:2u", { sees: ["[x] B"], quiet: true });
+      await picker.run("\u001b[1;1:2B", "\u001b[120;1:2u", "\u001b[32;1:2u", "\u001b[121;1:2u", {
+        sees: ["Other: Cx y"],
+        quiet: true,
+      });
       await picker.run(ENTER);
-      expect(onSubmit.mock.calls).toEqual([["A, B, C"]]);
+      expect(onSubmit.mock.calls).toEqual([["A, B, Cx y"]]);
       expect(onDismiss).not.toHaveBeenCalled();
 
       const onDismiss2 = vi.fn();
@@ -4852,6 +4858,50 @@ describe("/diff overlay", () => {
       expect(folderReadDiff).toHaveBeenCalledTimes(2);
     } finally {
       await switchTty.unmount();
+    }
+
+    const statusErrTty = await renderTty(
+      <DiffOverlay
+        folder="/work/repo"
+        columns={120}
+        maxHeightRows={20}
+        onClose={vi.fn()}
+        reader={{
+          readStatus: async () => {
+            throw new Error("git status crashed");
+          },
+          readDiff: async () => ({ kind: "notice", message: "unused" }),
+        }}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    try {
+      await waitForFrame(statusErrTty.getLastFrame, (f) => f.includes("git status crashed"));
+      expect(statusErrTty.getLastFrame()).not.toContain("Reading changes…");
+    } finally {
+      await statusErrTty.unmount();
+    }
+
+    const diffErrTty = await renderTty(
+      <DiffOverlay
+        folder="/work/repo"
+        columns={120}
+        maxHeightRows={20}
+        onClose={vi.fn()}
+        reader={{
+          readStatus: async () => REPO,
+          readDiff: async () => {
+            throw new Error("git diff crashed");
+          },
+        }}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    try {
+      await waitForFrame(diffErrTty.getLastFrame, (f) => f.includes("git diff crashed"));
+      expect(diffErrTty.getLastFrame()).not.toContain("Reading diff…");
+    } finally {
+      await diffErrTty.unmount();
     }
   });
 

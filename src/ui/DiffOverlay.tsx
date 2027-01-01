@@ -8,6 +8,7 @@ import {
   type FileDiff,
   type WorkingTreeStatus,
 } from "../git/working-tree.js";
+import { errorMessage } from "../util/guards.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { adjacentHunk, buildDiffDocument, buildFileList, displayPath, fileRowText } from "./diff-view.js";
 import { Scrollbar } from "./Scrollbar.js";
@@ -82,7 +83,9 @@ export function DiffOverlay({
       .then((value) => {
         if (live) setStatusState({ generation, value });
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        if (live) setStatusState({ generation, value: { kind: "error", message: errorMessage(error) } });
+      });
     return () => {
       live = false;
     };
@@ -108,7 +111,9 @@ export function DiffOverlay({
       .then((next) => {
         if (live) setDiff({ file, diff: next });
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        if (live) setDiff({ file, diff: { kind: "notice", message: errorMessage(error) } });
+      });
     return () => {
       live = false;
     };
