@@ -25,8 +25,11 @@ import { iconForPath } from "./file-icons.js";
 import type { DropdownItem } from "./PromptDropdown.js";
 import {
   applySlashArgCompletion,
+  buildSkillSuggestions,
   buildSlashSuggestions,
   getActiveSlashArg,
+  getSlashSuggestionCatalog,
+  parseLeadingSkillQuery,
   SLASH_GROUP_LABELS,
   type ActiveSlashArg,
   type SlashArgCandidate,
@@ -218,9 +221,18 @@ export function usePromptDropdown({
     () => getSlashSuggestions(state.value, availableCommands, slashFilter),
     [state.value, availableCommands, slashFilter],
   );
+  const skillQuery = useMemo(
+    () => (slashFilter !== undefined || suggestions.length > 0 ? null : parseLeadingSkillQuery(state.value)),
+    [slashFilter, suggestions.length, state.value],
+  );
+  const skillSuggestions = useMemo(
+    () => (skillQuery !== null ? buildSkillSuggestions(skillQuery, availableCommands) : []),
+    [skillQuery, availableCommands],
+  );
   const rawSlashArg = useMemo(
-    () => (suggestions.length > 0 ? null : getActiveSlashArg(state.value, state.cursor, slashFilter)),
-    [suggestions.length, state.value, state.cursor, slashFilter],
+    () =>
+      suggestions.length > 0 || skillQuery !== null ? null : getActiveSlashArg(state.value, state.cursor, slashFilter),
+    [suggestions.length, skillQuery, state.value, state.cursor, slashFilter],
   );
 
   const dirSuggestKey =
@@ -286,10 +298,20 @@ export function usePromptDropdown({
   const activeDirtyPaths = dirtyFor(dirtyState);
   const mentionState = useMemo(
     () =>
-      suggestions.length > 0 || slashArg !== null
+      suggestions.length > 0 || skillQuery !== null || slashArg !== null
         ? null
         : getActiveMention(state.value, state.cursor, workspaceRoot, (q) => matchesFor(index, q, activeDirtyPaths)),
-    [suggestions.length, slashArg, state.value, state.cursor, workspaceRoot, index, activeDirtyPaths, matchesFor],
+    [
+      suggestions.length,
+      skillQuery,
+      slashArg,
+      state.value,
+      state.cursor,
+      workspaceRoot,
+      index,
+      activeDirtyPaths,
+      matchesFor,
+    ],
   );
 
   const parsedMention = mentionState && !state.dropdownDismissed ? parseMentionRange(mentionState.mention.query) : null;
@@ -438,16 +460,30 @@ export function usePromptDropdown({
 
   const getCurrentSuggestions = (current: InputState): SlashSuggestion[] =>
     current.dropdownDismissed ? [] : getSlashSuggestions(current.value, availableCommands, slashFilter);
+  const getCurrentSkillSuggestions = (
+    current: InputState,
+    currentSuggestions: readonly SlashSuggestion[],
+  ): { query: string; matches: SlashSuggestion[] } | null => {
+    if (current.dropdownDismissed || slashFilter !== undefined || currentSuggestions.length > 0) {
+      return null;
+    }
+    const q = parseLeadingSkillQuery(current.value);
+    if (q === null) return null;
+    return { query: q, matches: buildSkillSuggestions(q, availableCommands) };
+  };
   const getCurrentSlashArg = (
     current: InputState,
     currentSuggestions: readonly SlashSuggestion[],
-  ): ActiveSlashArg | null => (currentSuggestions.length > 0 ? null : resolveSlashArg(current, dirSuggestRef.current));
+    currentSkills: { query: string; matches: SlashSuggestion[] } | null,
+  ): ActiveSlashArg | null =>
+    currentSuggestions.length > 0 || currentSkills !== null ? null : resolveSlashArg(current, dirSuggestRef.current);
   const getCurrentMention = (
     current: InputState,
     currentSuggestions: readonly SlashSuggestion[],
+    currentSkills: { query: string; matches: SlashSuggestion[] } | null,
     currentSlashArg: ActiveSlashArg | null,
   ): ActiveMentionMatches | null =>
-    current.dropdownDismissed || currentSuggestions.length > 0 || currentSlashArg !== null
+    current.dropdownDismissed || currentSuggestions.length > 0 || currentSkills !== null || currentSlashArg !== null
       ? null
       : getActiveMention(current.value, current.cursor, workspaceRoot, (q) =>
           matchesFor(indexRef.current, q, dirtyFor(dirtyStateRef.current)),
@@ -474,9 +510,15 @@ export function usePromptDropdown({
 
   const handleEscape = (current: InputState): boolean => {
     const currentSuggestions = getCurrentSuggestions(current);
-    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions);
-    const currentMention = getCurrentMention(current, currentSuggestions, currentSlashArg);
-    if (currentSuggestions.length === 0 && currentSlashArg === null && currentMention === null) {
+    const currentSkills = getCurrentSkillSuggestions(current, currentSuggestions);
+    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions, currentSkills);
+    const currentMention = getCurrentMention(current, currentSuggestions, currentSkills, currentSlashArg);
+    if (
+      currentSuggestions.length === 0 &&
+      currentSkills === null &&
+      currentSlashArg === null &&
+      currentMention === null
+    ) {
       return false;
     }
     commitState({ ...current, dropdownDismissed: true });
@@ -485,8 +527,9 @@ export function usePromptDropdown({
 
   const handleEnter = (current: InputState): boolean => {
     const currentSuggestions = getCurrentSuggestions(current);
-    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions);
-    const currentMention = getCurrentMention(current, currentSuggestions, currentSlashArg);
+    const currentSkills = getCurrentSkillSuggestions(current, currentSuggestions);
+    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions, currentSkills);
+    const currentMention = getCurrentMention(current, currentSuggestions, currentSkills, currentSlashArg);
     const selected =
       currentSuggestions.length > 0
         ? currentSuggestions[wrapIndex(current.suggestionIndex, currentSuggestions.length)]
@@ -515,6 +558,27 @@ export function usePromptDropdown({
           suggestionIndex: 0,
           images: [],
         });
+      }
+      return true;
+    }
+    if (currentSkills && currentSkills.matches.length > 0) {
+      const typed = current.value.trim();
+      if (typed === "$" && !current.suggestionNavigated) {
+        return true;
+      }
+      const chosenSkill = currentSkills.matches[wrapIndex(current.suggestionIndex, currentSkills.matches.length)]!;
+      if (chosenSkill.hint) {
+        const completed = `/${chosenSkill.name} `;
+        resetInput({
+          ...EMPTY_STATE,
+          value: completed,
+          cursor: completed.length,
+          selectionAnchor: null,
+          suggestionIndex: 0,
+          images: [],
+        });
+      } else {
+        onSubmit(`/${chosenSkill.name}`);
       }
       return true;
     }
@@ -552,14 +616,28 @@ export function usePromptDropdown({
 
   const handleTab = (current: InputState): void => {
     const currentSuggestions = getCurrentSuggestions(current);
-    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions);
-    const currentMention = getCurrentMention(current, currentSuggestions, currentSlashArg);
+    const currentSkills = getCurrentSkillSuggestions(current, currentSuggestions);
+    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions, currentSkills);
+    const currentMention = getCurrentMention(current, currentSuggestions, currentSkills, currentSlashArg);
     const selected =
       currentSuggestions.length > 0
         ? currentSuggestions[wrapIndex(current.suggestionIndex, currentSuggestions.length)]
         : undefined;
     if (selected) {
       const completed = completionFor(selected);
+      resetInput({
+        ...EMPTY_STATE,
+        value: completed,
+        cursor: completed.length,
+        selectionAnchor: null,
+        suggestionIndex: 0,
+        images: [],
+      });
+      return;
+    }
+    if (currentSkills && currentSkills.matches.length > 0) {
+      const chosenSkill = currentSkills.matches[wrapIndex(current.suggestionIndex, currentSkills.matches.length)]!;
+      const completed = `/${chosenSkill.name} `;
       resetInput({
         ...EMPTY_STATE,
         value: completed,
@@ -596,14 +674,17 @@ export function usePromptDropdown({
       return false;
     }
     const currentSuggestions = getCurrentSuggestions(current);
-    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions);
-    const currentMention = getCurrentMention(current, currentSuggestions, currentSlashArg);
+    const currentSkills = getCurrentSkillSuggestions(current, currentSuggestions);
+    const currentSlashArg = getCurrentSlashArg(current, currentSuggestions, currentSkills);
+    const currentMention = getCurrentMention(current, currentSuggestions, currentSkills, currentSlashArg);
     const activeCount =
       currentSuggestions.length > 0
         ? currentSuggestions.length
-        : currentSlashArg !== null
-          ? currentSlashArg.candidates.length
-          : (currentMention?.matches.length ?? 0);
+        : currentSkills !== null
+          ? currentSkills.matches.length
+          : currentSlashArg !== null
+            ? currentSlashArg.candidates.length
+            : (currentMention?.matches.length ?? 0);
     if (activeCount === 0) {
       return false;
     }
@@ -617,37 +698,50 @@ export function usePromptDropdown({
   };
 
   const activeSuggestions = state.dropdownDismissed ? [] : suggestions;
-  const activeSlashArgs = state.dropdownDismissed || activeSuggestions.length > 0 ? [] : (slashArg?.candidates ?? []);
+  const activeSkills = state.dropdownDismissed || activeSuggestions.length > 0 ? [] : skillSuggestions;
+  const activeSlashArgs =
+    state.dropdownDismissed || activeSuggestions.length > 0 || skillQuery !== null ? [] : (slashArg?.candidates ?? []);
   const activeMentions =
-    state.dropdownDismissed || activeSuggestions.length > 0 || activeSlashArgs.length > 0
+    state.dropdownDismissed || activeSuggestions.length > 0 || skillQuery !== null || activeSlashArgs.length > 0
       ? []
       : (mentionState?.matches ?? []);
   const activeRange =
-    state.dropdownDismissed || activeSuggestions.length > 0 || activeSlashArgs.length > 0
+    state.dropdownDismissed || activeSuggestions.length > 0 || skillQuery !== null || activeSlashArgs.length > 0
       ? undefined
       : mentionState?.range;
   const activeCount =
     activeSuggestions.length > 0
       ? activeSuggestions.length
-      : activeSlashArgs.length > 0
-        ? activeSlashArgs.length
-        : activeMentions.length;
+      : activeSkills.length > 0
+        ? activeSkills.length
+        : activeSlashArgs.length > 0
+          ? activeSlashArgs.length
+          : activeMentions.length;
+  const emptySkillQuery =
+    !state.dropdownDismissed && activeSuggestions.length === 0 && skillQuery !== null && activeSkills.length === 0
+      ? skillQuery
+      : null;
   const emptyMention =
     !state.dropdownDismissed &&
     activeSuggestions.length === 0 &&
+    emptySkillQuery === null &&
     activeSlashArgs.length === 0 &&
     mentionState?.matches.length === 0
       ? mentionState.mention
       : null;
   const shownIndex = indexFor(index);
   const emptyLabel =
-    emptyMention === null
-      ? undefined
-      : shownIndex === null || probePending
-        ? "Indexing files…"
-        : shownIndex.listing.complete
-          ? `No files match "${emptyMention.query}"`
-          : `No indexed file matches "${emptyMention.query}" (the index is incomplete)`;
+    emptySkillQuery !== null
+      ? getSlashSuggestionCatalog(availableCommands).skills.length === 0
+        ? "No skills advertised in this session"
+        : `No skills match "${emptySkillQuery}"`
+      : emptyMention === null
+        ? undefined
+        : shownIndex === null || probePending
+          ? "Indexing files…"
+          : shownIndex.listing.complete
+            ? `No files match "${emptyMention.query}"`
+            : `No indexed file matches "${emptyMention.query}" (the index is incomplete)`;
   const selectedIndex = activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
 
   const highlightedEntry = activeSuggestions.length === 0 ? activeMentions[selectedIndex] : undefined;
@@ -691,6 +785,14 @@ export function usePromptDropdown({
         ...(state.value === "/" ? { group: SLASH_GROUP_LABELS[command.group] } : {}),
       }));
     }
+    if (activeSkills.length > 0) {
+      return activeSkills.map((skill) => ({
+        id: skill.name,
+        label: stripTerminalControls(`$${skill.name}${skill.hint ? ` <${skill.hint}>` : ""}`),
+        description: stripTerminalControls(skill.description),
+        ...(state.value === "$" ? { group: SLASH_GROUP_LABELS.skills } : {}),
+      }));
+    }
     if (activeSlashArgs.length > 0) {
       return activeSlashArgs.map((candidate) => {
         if (candidate.isDirPath) {
@@ -732,6 +834,7 @@ export function usePromptDropdown({
     });
   }, [
     activeSuggestions,
+    activeSkills,
     activeSlashArgs,
     activeMentions,
     activeRange,

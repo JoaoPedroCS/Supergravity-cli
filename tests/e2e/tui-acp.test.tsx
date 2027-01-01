@@ -5924,5 +5924,32 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(store.listSessions().map((s) => s.sessionId)).toEqual(sessionsBefore);
       expect(server.invariantErrors).toEqual([]);
     });
+
+    it("submits exact advertised /<name> wire text from $ skills picker with zero prompt overhead and no duplicate sends", async () => {
+      const { server, instance } = await mountRealApp({
+        availableCommands: [
+          { name: "compact", description: "Compact context" },
+          { name: "deslop", description: "Clean up code" },
+        ],
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("/commands · @ files · $ skills"),
+      );
+
+      await writeKeys(instance, ["$des"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("$deslop") && f.includes("Clean up code"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFast(() => {
+        const sent = server.requests
+          .filter((r) => r.method === "session/prompt")
+          .map((r) => (r.params?.prompt as Array<{ text?: string }> | undefined)?.[0]?.text);
+        expect(sent).toEqual(["/deslop"]);
+      });
+      expect(server.invariantErrors).toEqual([]);
+    });
   });
 });

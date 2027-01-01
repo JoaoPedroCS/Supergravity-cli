@@ -12,13 +12,17 @@ export function promptBodyRows(terminalRows: number): number {
 }
 
 const PROMPT_PLACEHOLDERS: readonly string[] = [
-  "/commands to see available commands",
+  "/commands · @ files · $ skills",
+  "/ commands · @ files",
   "/ commands · ? help",
   "? for help",
 ];
 
-export function promptPlaceholder(width: number): string {
-  return PROMPT_PLACEHOLDERS.find((text) => text.length <= width) ?? PROMPT_PLACEHOLDERS.at(-1)!;
+const NO_SKILLS_PLACEHOLDERS: readonly string[] = ["/commands · @ files", "/ commands · ? help", "? for help"];
+
+export function promptPlaceholder(width: number, options?: { skills?: boolean }): string {
+  const list = options?.skills === false ? NO_SKILLS_PLACEHOLDERS : PROMPT_PLACEHOLDERS;
+  return list.find((text) => text.length <= width) ?? list.at(-1)!;
 }
 
 export interface PromptWindowRowModel {

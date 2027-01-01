@@ -998,7 +998,7 @@ describe("PromptInput ! command mode", () => {
     await act(async () => {
       h.instance.rerender(<PromptInput {...h.props} sessionKey="b" onRunCommand={onRunCommand} />);
     });
-    await vi.waitFor(() => expect(h.frame()).not.toMatch(/ls/));
+    await vi.waitFor(() => expect(h.frame()).not.toMatch(/\bls\b/));
     await h.press("\r");
     await act(async () => {
       h.instance.rerender(<PromptInput {...h.props} sessionKey="a" onRunCommand={onRunCommand} />);
@@ -3070,5 +3070,80 @@ describe("PromptInput @ mention ranking, dirty boost, and match highlighting", (
     await h.press(CTRL_U, BS, CTRL_R, "\u0010");
     expect(onOpenHelp).toHaveBeenCalledTimes(2);
     expect(SHORTCUTS).toHaveProperty("commandPalette");
+  });
+});
+
+describe("PromptInput $ skills picker and placeholder hints", () => {
+  it("opens on leading $, fuzzy-filters advertised skills, prefills on Tab or hinted args, submits /<name> on Enter, and ignores dollar text, paste, and shell", async () => {
+    const onRunCommand = vi.fn(() => true);
+    const skills: AvailableCommand[] = [
+      { name: "compact", description: "Compact context" },
+      { name: "deslop", description: "Clean up code" },
+      { name: "deploy", description: "Deploy target", input: { hint: "env" } },
+    ];
+    const h = await renderInput({
+      availableCommands: skills,
+      onRunCommand,
+      sessionKey: "s-skills",
+    });
+
+    // Empty prompt placeholder hints /, @, and $
+    expect(h.frame()).toContain("/commands · @ files · $ skills");
+
+    // Bare $ lists only skills (not agy builtin /compact), bare $ + Enter does not fire
+    await h.press("$");
+    expect(h.frame()).toContain("$deslop");
+    expect(h.frame()).toContain("$deploy");
+    expect(h.frame()).not.toContain("$compact");
+    await h.press("\r");
+    expect(h.submits()).toEqual([]);
+
+    // Filtering to $des + Enter submits exact advertised /deslop
+    await h.press("des", "\r");
+    expect(h.submits()).toEqual([["/deslop"]]);
+
+    // Hinted skill ($dep + Enter) prefills "/deploy " instead of submitting
+    await h.press("$dep", "\r");
+    expect(h.frame()).toContain("> /deploy ");
+    expect(h.submits()).toEqual([["/deslop"]]);
+    await h.press("prod", "\r");
+    expect(h.submits()).toEqual([["/deslop"], ["/deploy prod"]]);
+
+    // Tab always prefills "/<name> "
+    await h.press("$des", "\t");
+    expect(h.frame()).toContain("> /deslop ");
+    await h.press(CTRL_U);
+
+    // No match shows clean emptyLabel
+    await h.press("$zzz");
+    expect(h.frame()).toContain('No skills match "zzz"');
+    await h.press(CTRL_U);
+
+    // Ordinary dollar text, bracketed paste, and shell input stay plain text
+    await h.press("$100", "\r");
+    expect(h.submits().at(-1)).toEqual(["$100"]);
+    await h.press("cost $deslop", "\r");
+    expect(h.submits().at(-1)).toEqual(["cost $deslop"]);
+    await h.press(paste("$deslop"));
+    expect(h.frame()).not.toContain("Clean up code");
+    await h.press("\r");
+    expect(h.submits().at(-1)).toEqual(["$deslop"]);
+    await h.press("!", "echo $deslop");
+    expect(h.frame()).not.toContain("Clean up code");
+  });
+
+  it("shows a clean emptyLabel when no skills are advertised and omits $ trigger when slashFilter restricts to sessionless", async () => {
+    const h = await renderInput({ availableCommands: [{ name: "compact", description: "Compact" }] });
+    await h.press("$");
+    expect(h.frame()).toContain("No skills advertised");
+
+    const sessionless = await renderInput({
+      availableCommands: [],
+      slashFilter: (name) => name === "config",
+    });
+    expect(sessionless.frame()).toContain("/commands · @ files");
+    expect(sessionless.frame()).not.toContain("$ skills");
+    await sessionless.press("$");
+    expect(sessionless.frame()).not.toContain("No skills");
   });
 });

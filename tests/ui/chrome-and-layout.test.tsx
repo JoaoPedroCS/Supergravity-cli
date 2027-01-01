@@ -354,7 +354,7 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
         for (const gone of ["Turn:", "← sessions", "default permissions"]) {
           expect(status).not.toContain(gone);
         }
-        expect(lines.at(-3)).toContain("/commands to see available commands");
+        expect(lines.at(-3)).toContain("/commands · @ files · $ skills");
       },
     },
   ],
@@ -434,7 +434,7 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
       waitFor: "Allow once",
       check: (lines, frame) => {
         expect(frame.replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ")).toContain(LONG_TITLE);
-        expect(frame).toContain("/commands to see available commands");
+        expect(frame).toContain("/commands · @ files · $ skills");
       },
     },
   ],

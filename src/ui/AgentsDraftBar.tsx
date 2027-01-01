@@ -108,7 +108,8 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const placeholderLead = `New chat with ${modelName || "agy default"}`;
   const prefix = placeholderLead + " · ";
   const placeholder = useShowHints()
-    ? prefix + promptPlaceholder(columns - promptInsets(chrome === "compact").total - cellWidth(prefix))
+    ? prefix +
+      promptPlaceholder(columns - promptInsets(chrome === "compact").total - cellWidth(prefix), { skills: false })
     : placeholderLead;
   const modeDisplay = formatModeDisplay(
     defaultPreview.modeId,

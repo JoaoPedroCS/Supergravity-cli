@@ -21,6 +21,7 @@ import {
   LOCAL_SLASH_COMMANDS,
   parseSlashCommand,
   buildSlashSuggestions,
+  buildSkillSuggestions,
   classifyAgentCommand,
   formatCompactFeedback,
   formatHelpText,
@@ -28,6 +29,7 @@ import {
   filterHelpItems,
   getActiveSlashArg,
   applySlashArgCompletion,
+  parseLeadingSkillQuery,
 } from "../../src/ui/slash-commands.js";
 import { CONFIG_KEY_ALIASES, getConfigValueCompletions, resolveConfigKey } from "../../src/ui/config-keys.js";
 import { withPlatform } from "../helpers/env.js";
@@ -1187,5 +1189,27 @@ describe("slash argument and subcommand completion", () => {
       cursor: 18,
       shouldSubmit: false,
     });
+  });
+
+  it("filters advertised skills for leading $ queries and ignores ordinary dollar text", () => {
+    const cmds = [
+      { name: "compact", description: "Compact context" },
+      { name: "plan", description: "Plan mode" },
+      { name: "deslop", description: "Clean up code" },
+      { name: "review-pr", description: "Review PR", input: { hint: "number" } },
+    ];
+    expect(buildSkillSuggestions("", cmds).map((s) => s.name)).toEqual(["deslop", "review-pr"]);
+    expect(buildSkillSuggestions("dsl", cmds).map((s) => s.name)).toEqual(["deslop"]);
+    expect(buildSkillSuggestions("comp", cmds)).toEqual([]);
+    expect(buildSkillSuggestions("zzz", cmds)).toEqual([]);
+
+    expect(parseLeadingSkillQuery("$")).toBe("");
+    expect(parseLeadingSkillQuery("$deslop")).toBe("deslop");
+    expect(parseLeadingSkillQuery("$review-pr")).toBe("review-pr");
+    expect(parseLeadingSkillQuery("$100")).toBeNull();
+    expect(parseLeadingSkillQuery("$HOME/bin")).toBeNull();
+    expect(parseLeadingSkillQuery("cost $5")).toBeNull();
+    expect(parseLeadingSkillQuery("$$")).toBeNull();
+    expect(parseLeadingSkillQuery("$deslop extra")).toBeNull();
   });
 });

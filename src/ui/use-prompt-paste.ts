@@ -18,7 +18,7 @@ import { stripTerminalControls } from "../util/terminal-text.js";
 
 interface PromptPasteOptions {
   stateRef: RefObject<InputState>;
-  commitState: (next: InputState) => void;
+  commitState: (next: InputState, preserveDismissed?: boolean) => void;
   imagesSupported: boolean;
   onAttachError?: (message: string) => void;
   readClipboardContent?: () => Promise<ClipboardContent>;
@@ -30,7 +30,7 @@ interface PromptPasteOptions {
 export interface PromptPaste {
   pasteClipboard: (textOnly?: boolean) => void;
   insertCommandText: (raw: string) => void;
-  insertPastedText: (raw: string) => void;
+  insertPastedText: (raw: string, options?: { suppressDropdown?: boolean }) => void;
   invalidate: () => void;
 }
 
@@ -67,13 +67,17 @@ export function usePromptPaste({
     if (text) commitState(insertAt(stateRef.current, text));
   };
 
-  const insertPastedText = (raw: string): void => {
+  const insertPastedText = (raw: string, options?: { suppressDropdown?: boolean }): void => {
     const text = sanitizeInput(stripTerminalControls(normalizeNewlines(raw), { keepLayout: true }));
     if (text.length === 0) {
       return;
     }
+    const suppress = options?.suppressDropdown === true;
+    const commitPasted = (next: InputState): void => {
+      commitState(suppress ? { ...next, dropdownDismissed: true } : next, suppress);
+    };
     if (!isCandidateImagePath(text)) {
-      commitState(insertPasted(stateRef.current, text));
+      commitPasted(insertPasted(stateRef.current, text));
       return;
     }
     const isStale = staleCheck();
@@ -82,14 +86,14 @@ export function usePromptPaste({
         if (isStale()) {
           return;
         }
-        commitState(image ? attachImage(stateRef.current, image) : insertPasted(stateRef.current, text));
+        commitPasted(image ? attachImage(stateRef.current, image) : insertPasted(stateRef.current, text));
       },
       (error: unknown) => {
         if (isStale()) {
           return;
         }
         reportError(error);
-        commitState(insertPasted(stateRef.current, text));
+        commitPasted(insertPasted(stateRef.current, text));
       },
     );
   };
@@ -116,7 +120,7 @@ export function usePromptPaste({
         if (textOnly) {
           if (content.kind === "text") insertCommandText(content.text);
         } else if (content.kind === "text") {
-          insertPastedText(content.text);
+          insertPastedText(content.text, { suppressDropdown: true });
         } else if (imagesSupported) {
           commitState(attachImage(stateRef.current, content.image));
         } else {

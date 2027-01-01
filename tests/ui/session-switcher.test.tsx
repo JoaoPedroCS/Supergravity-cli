@@ -502,7 +502,7 @@ describe("SessionSwitcher", () => {
       const instance = await mountHarness({ onSubmitPrompt, onSelectSession });
       await write(instance, "[<64;10;5M");
       await write(instance, "[<64;10;5M\u001b[<65;10;5M");
-      expect(instance.lastFrame() ?? "").toContain("New chat with agy default · /commands to see available commands");
+      expect(instance.lastFrame() ?? "").toContain("New chat with agy default · /commands · @ files");
       await write(instance, "\r");
       expect(onSubmitPrompt).not.toHaveBeenCalled();
       expect(onSelectSession).toHaveBeenCalledTimes(1);
@@ -724,9 +724,7 @@ describe("SessionSwitcher", () => {
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-beta"]);
       expect(props.onSelectSession).not.toHaveBeenCalled();
       const lines = frame.split("\n");
-      const draftIdx = lines.findIndex((l) =>
-        l.includes("New chat with Gemini 4 Neon · /commands to see available commands"),
-      );
+      const draftIdx = lines.findIndex((l) => l.includes("New chat with Gemini 4 Neon · /commands · @ files"));
       expect(draftIdx).toBeGreaterThan(0);
       expect(lines[draftIdx - 1]).toContain("╭");
       expect(lines[draftIdx + 1]).toContain("╰");
@@ -1709,7 +1707,8 @@ describe("Agents view input, scrolling and loading", () => {
         instance.unmount();
         return frame;
       };
-      expect(frameAt(100)).toContain("/commands to see available commands");
+      expect(frameAt(100)).toContain("/commands · @ files");
+      expect(frameAt(100)).not.toContain("$ skills");
       const narrowRow =
         frameAt(48)
           .split("\n")

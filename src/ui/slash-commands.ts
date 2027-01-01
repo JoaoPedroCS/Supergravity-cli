@@ -53,7 +53,7 @@ interface SlashSuggestionCatalog {
 
 const slashSuggestionCatalogs = new WeakMap<readonly AvailableCommand[], SlashSuggestionCatalog>();
 
-function getSlashSuggestionCatalog(availableCommands: readonly AvailableCommand[]): SlashSuggestionCatalog {
+export function getSlashSuggestionCatalog(availableCommands: readonly AvailableCommand[]): SlashSuggestionCatalog {
   const cached = slashSuggestionCatalogs.get(availableCommands);
   if (cached) {
     return cached;
@@ -239,6 +239,41 @@ export function buildSlashSuggestions(
     if (best) {
       ranked.push({ suggestion, ...best, order });
     }
+  });
+  ranked.sort((a, b) => b.tier - a.tier || b.score - a.score || a.order - b.order);
+  return ranked.map((entry) => entry.suggestion);
+}
+
+const LEADING_SKILL_QUERY_RE = /^[a-zA-Z][a-zA-Z0-9._:-]*$/;
+
+export function parseLeadingSkillQuery(value: string): string | null {
+  if (!value.startsWith("$") || /\s/.test(value)) {
+    return null;
+  }
+  const query = value.slice(1);
+  if (query.length === 0) {
+    return "";
+  }
+  return LEADING_SKILL_QUERY_RE.test(query) ? query : null;
+}
+
+export function buildSkillSuggestions(
+  query: string,
+  availableCommands: readonly AvailableCommand[],
+): SlashSuggestion[] {
+  const { skills } = getSlashSuggestionCatalog(availableCommands);
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return skills;
+  }
+  const ranked: { suggestion: SlashSuggestion; tier: number; score: number; order: number }[] = [];
+  skills.forEach((suggestion, order) => {
+    const score = fuzzyScore(needle, suggestion.name);
+    if (score === null) {
+      return;
+    }
+    const tier = matchTier(needle, suggestion.name.toLowerCase());
+    ranked.push({ suggestion, tier, score, order });
   });
   ranked.sort((a, b) => b.tier - a.tier || b.score - a.score || a.order - b.order);
   return ranked.map((entry) => entry.suggestion);

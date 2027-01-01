@@ -279,6 +279,7 @@ export const PromptInput = React.memo(function PromptInput({
       preserveHistoryNav = false,
       persist = true,
       undoKind: UndoEditKind | "none" = "separate",
+      preserveDismissed = false,
     ): void => {
       const prev = stateRef.current;
       if (!preserveDesiredCol) {
@@ -291,7 +292,7 @@ export const PromptInput = React.memo(function PromptInput({
       if (changed) {
         next = {
           ...next,
-          dropdownDismissed: false,
+          dropdownDismissed: preserveDismissed ? next.dropdownDismissed : false,
           suggestionNavigated: false,
         };
       }
@@ -331,7 +332,8 @@ export const PromptInput = React.memo(function PromptInput({
   );
   const paste = usePromptPaste({
     stateRef,
-    commitState,
+    commitState: (next, preserveDismissed) =>
+      commitStateInternal(next, false, false, true, "separate", preserveDismissed),
     imagesSupported,
     onAttachError,
     readClipboardContent,
@@ -796,7 +798,7 @@ export const PromptInput = React.memo(function PromptInput({
         paste.pasteClipboard();
         return;
       }
-      paste.insertPastedText(text);
+      paste.insertPastedText(text, { suppressDropdown: true });
     },
     { isActive: !disabled },
   );
@@ -920,7 +922,8 @@ export const PromptInput = React.memo(function PromptInput({
           <Text dimColor wrap="truncate-end">
             {shell.active
               ? "a local shell command · never sent to agy"
-              : (placeholder ?? (showHints ? promptPlaceholder(innerWidth - 1) : ""))}
+              : (placeholder ??
+                (showHints ? promptPlaceholder(innerWidth - 1, { skills: slashFilter === undefined }) : ""))}
           </Text>
         ) : null}
       </Box>
