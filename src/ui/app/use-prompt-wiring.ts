@@ -1,3 +1,4 @@
+import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionId } from "../../domain/ids.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
@@ -6,7 +7,8 @@ import type { SessionStore } from "../../store/session-store.js";
 import type { PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import { type ClipboardTextWriter, type CopyTarget, copyNotice } from "../copy-targets.js";
-import type { PendingDraft } from "../PromptInput.js";
+import type { PendingDraft, PromptInputHandle } from "../PromptInput.js";
+import { formatToolCallDocument, resolveViewTarget, type ToolViewTarget } from "../tool-call-view.js";
 
 export type ScopedPendingDraft = Omit<PendingDraft, "id" | "sessionId"> & { sessionId: SessionId };
 
@@ -19,6 +21,7 @@ export interface UsePromptWiringOptions {
   workspaceRoot: string;
   localHistoryStore: LocalHistoryStore | undefined;
   writeClipboardText: ClipboardTextWriter | undefined;
+  promptInputRef: React.RefObject<PromptInputHandle | null>;
   closeOverlay: () => void;
   showStatusNotice: (message: string) => void;
   setBannerError: (message: string | null) => void;
@@ -33,6 +36,8 @@ export interface PromptWiring {
   historyEntries: readonly string[];
   handleCopyTarget: (target: CopyTarget) => void;
   handleCopySelection: (text: string) => void;
+  handleCopyToolView: (target: ToolViewTarget) => void;
+  handleQuoteToolView: (target: ToolViewTarget) => boolean;
 }
 
 export function usePromptWiring({
@@ -44,6 +49,7 @@ export function usePromptWiring({
   workspaceRoot,
   localHistoryStore,
   writeClipboardText,
+  promptInputRef,
   closeOverlay,
   showStatusNotice,
   setBannerError,
@@ -175,6 +181,48 @@ export function usePromptWiring({
     [copyTextWithNotice],
   );
 
+  const handleCopyToolView = useCallback(
+    (target: ToolViewTarget) => {
+      const liveSession = store.getActiveSession();
+      if (!liveSession || liveSession.sessionId !== target.sessionId) {
+        setBannerError("Tool call is no longer available to copy");
+        return;
+      }
+      const resolved = resolveViewTarget(liveSession, target);
+      if (!resolved) {
+        setBannerError("Tool call is no longer available to copy");
+        return;
+      }
+      const text = formatToolCallDocument(resolved.toolCall, liveSession.cwd || launchFolder);
+      copyTextWithNotice(text, "Copied tool output");
+    },
+    [store, launchFolder, copyTextWithNotice, setBannerError],
+  );
+
+  const handleQuoteToolView = useCallback(
+    (target: ToolViewTarget): boolean => {
+      const liveSession = store.getActiveSession();
+      if (!liveSession || liveSession.sessionId !== target.sessionId) {
+        return false;
+      }
+      const resolved = resolveViewTarget(liveSession, target);
+      if (!resolved) {
+        return false;
+      }
+      const activeCall = resolved.calls[resolved.index];
+      if (resolved.toolCall.local || activeCall?.entry.local) {
+        return false;
+      }
+      const text = formatToolCallDocument(resolved.toolCall, liveSession.cwd || launchFolder);
+      const appended = promptInputRef.current?.appendQuotedPaste(text) ?? false;
+      if (appended) {
+        showStatusNotice("Appended tool output to prompt");
+      }
+      return appended;
+    },
+    [store, launchFolder, promptInputRef, showStatusNotice],
+  );
+
   return {
     pendingDraft,
     restoreDraft,
@@ -184,5 +232,7 @@ export function usePromptWiring({
     historyEntries,
     handleCopyTarget,
     handleCopySelection,
+    handleCopyToolView,
+    handleQuoteToolView,
   };
 }

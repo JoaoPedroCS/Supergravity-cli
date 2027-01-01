@@ -261,6 +261,13 @@ export const SHORTCUTS = {
     hint: "scroll",
   },
   viewCalls: { keys: KEYS.brackets, action: "Previous / next tool call", terms: "view pager", hint: "calls" },
+  viewCopy: { keys: "c", action: "Copy the full tool output", terms: "view pager copy clipboard", hint: "copy" },
+  viewQuote: {
+    keys: "a",
+    action: "Append the tool output to the prompt as a folded paste",
+    terms: "view pager quote append attach",
+    hint: "quote",
+  },
   viewClose: { keys: KEYS.esc, action: "Close the tool call viewer", terms: "view pager", hint: "close" },
   diffFiles: { keys: KEYS.upDown, action: "Move between changed files", terms: "diff changes", hint: "files" },
   diffBack: { keys: KEYS.left, action: "Return to the changed files", terms: "diff changes", hint: "files" },
@@ -345,7 +352,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   },
   { title: "Lists and pickers", ids: ["listMove", "listJump", "listChoose", "listQuickPick", "settingsTabs"] },
   { title: "Agents view", ids: ["agentsNavigate", "agentsOpen", "agentsCancel", "agentsClose", "agentsBack"] },
-  { title: "Tool call viewer (/view)", ids: ["viewScroll", "viewCalls", "viewClose"] },
+  { title: "Tool call viewer (/view)", ids: ["viewScroll", "viewCalls", "viewCopy", "viewQuote", "viewClose"] },
   { title: "Changes (/diff)", ids: ["diffFiles", "diffOpen", "diffBack", "diffHunk", "diffReload", "diffClose"] },
 ];
 

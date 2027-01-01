@@ -26,10 +26,13 @@ import {
   expandPastes,
   getSelectionRange,
   insertAt,
+  insertPasted,
   isEmptyDraft,
   nextGraphemeBoundary,
+  normalizeNewlines,
   promptCharWidth,
   restoreDraftSnapshot,
+  sanitizeInput,
   snapshotFromState,
   type DraftBinding,
   type DraftSnapshot,
@@ -64,6 +67,7 @@ export interface PromptInputHandle {
   clear(options?: { stash?: boolean }): boolean;
   restore(draft: { text: string; images?: PromptImage[] }): boolean;
   prefill(text: string): PromptPrefillResult;
+  appendQuotedPaste(text: string): boolean;
   copySelection(): boolean;
   hasDraft(): boolean;
 }
@@ -551,6 +555,21 @@ export const PromptInput = React.memo(function PromptInput({
       stashRef.current = snapshotFromState(current);
       resetInput(next);
       return "stashed_and_prefilled";
+    },
+    appendQuotedPaste: (text) => {
+      syncSessionSlotRef.current();
+      if (!shell.yieldToPrompt()) {
+        return false;
+      }
+      const clean = sanitizeInput(normalizeNewlines(text));
+      if (clean.length === 0) {
+        return false;
+      }
+      const current = stateRef.current;
+      const atEnd: InputState = { ...current, cursor: current.value.length, selectionAnchor: null };
+      const withSeparator = atEnd.value.length > 0 && !/\s$/.test(atEnd.value) ? insertAt(atEnd, " ") : atEnd;
+      resetInput(insertPasted(withSeparator, clean, { fold: true }));
+      return true;
     },
     copySelection: () => copySelectedTextRef.current(),
     hasDraft: () => {

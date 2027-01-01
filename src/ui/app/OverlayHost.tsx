@@ -110,6 +110,8 @@ export interface OverlayHandlers {
   onSelectHelpItem?: (item: HelpItem) => void;
   onHistoryRecorded?: () => void;
   onNavigateToolView: (target: ToolViewTarget) => void;
+  onCopyToolView?: (target: ToolViewTarget) => void;
+  onQuoteToolView?: (target: ToolViewTarget) => boolean;
 }
 
 export interface OverlayHostProps {
@@ -382,6 +384,8 @@ function OverlayHostContent({
           fallbackWorkspaceRoot={session?.cwd || launchFolder}
           onClose={handlers.onClose}
           onNavigate={handlers.onNavigateToolView}
+          {...(handlers.onCopyToolView ? { onCopy: handlers.onCopyToolView } : {})}
+          {...(handlers.onQuoteToolView ? { onQuote: handlers.onQuoteToolView } : {})}
         />
       );
     case "help":
@@ -495,6 +499,8 @@ function ToolViewOverlay({
   fallbackWorkspaceRoot,
   onClose,
   onNavigate,
+  onCopy,
+  onQuote,
 }: {
   store: SessionStore;
   target: ToolViewTarget;
@@ -503,6 +509,8 @@ function ToolViewOverlay({
   fallbackWorkspaceRoot: AbsolutePath;
   onClose: () => void;
   onNavigate: (target: ToolViewTarget) => void;
+  onCopy?: (target: ToolViewTarget) => void;
+  onQuote?: (target: ToolViewTarget) => boolean;
 }): React.JSX.Element {
   const transcript = useActiveSessionTranscript(store, true);
   return (
@@ -514,6 +522,8 @@ function ToolViewOverlay({
       workspaceRoot={transcript?.cwd || fallbackWorkspaceRoot}
       onClose={onClose}
       onNavigate={onNavigate}
+      {...(onCopy ? { onCopy } : {})}
+      {...(onQuote ? { onQuote } : {})}
     />
   );
 }

@@ -582,6 +582,8 @@ export function useAppController(props: AppProps) {
     submission: promptCtrl.submission,
     restorePrompt: promptCtrl.promptWiring.restorePrompt,
     handleCopyTarget: promptCtrl.promptWiring.handleCopyTarget,
+    handleCopyToolView: promptCtrl.promptWiring.handleCopyToolView,
+    handleQuoteToolView: promptCtrl.promptWiring.handleQuoteToolView,
     bumpHistoryRevision: promptCtrl.promptWiring.bumpHistoryRevision,
   });
 

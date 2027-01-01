@@ -131,6 +131,7 @@ export function usePromptController({
     workspaceRoot,
     localHistoryStore,
     writeClipboardText,
+    promptInputRef,
     closeOverlay,
     showStatusNotice,
     setBannerError,

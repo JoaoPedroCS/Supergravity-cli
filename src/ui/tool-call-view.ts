@@ -201,6 +201,12 @@ export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: 
   return lines;
 }
 
+export function formatToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: string): string {
+  return buildToolCallDocument(toolCall, workspaceRoot)
+    .map((line) => line.text)
+    .join("\n");
+}
+
 export interface PagerPosition {
   line: number;
   offset: number;

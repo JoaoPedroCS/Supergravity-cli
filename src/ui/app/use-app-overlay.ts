@@ -2,6 +2,7 @@ import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, us
 import type { SessionId } from "../../domain/ids.js";
 import type { PromptImage } from "../../types/acp.js";
 import type { CopyTarget } from "../copy-targets.js";
+import type { ToolViewTarget } from "../tool-call-view.js";
 import { useChunkSafeState } from "../use-chunk-safe-state.js";
 import { CHORD_TIMEOUT_MS } from "../use-key-chord.js";
 import {
@@ -268,6 +269,8 @@ export interface UseOverlayHandlersOptions {
   submission: PromptSubmissionActions;
   restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
   handleCopyTarget: (target: CopyTarget) => void;
+  handleCopyToolView: (target: ToolViewTarget) => void;
+  handleQuoteToolView: (target: ToolViewTarget) => boolean;
   bumpHistoryRevision: () => void;
 }
 
@@ -282,6 +285,8 @@ export function useOverlayHandlers({
   submission,
   restorePrompt,
   handleCopyTarget,
+  handleCopyToolView,
+  handleQuoteToolView,
   bumpHistoryRevision,
 }: UseOverlayHandlersOptions): OverlayHandlers {
   return useMemo<OverlayHandlers>(
@@ -310,6 +315,8 @@ export function useOverlayHandlers({
       onSelectHelpItem: submission.handleRunPaletteCommand,
       onHistoryRecorded: bumpHistoryRevision,
       onNavigateToolView: (target) => setOverlay({ kind: "tool_view", target }),
+      onCopyToolView: handleCopyToolView,
+      onQuoteToolView: handleQuoteToolView,
     }),
     [
       closeOverlay,
@@ -328,6 +335,8 @@ export function useOverlayHandlers({
       setBannerError,
       restorePrompt,
       handleCopyTarget,
+      handleCopyToolView,
+      handleQuoteToolView,
       submission.sendInitPrompt,
       submission.restartBackend,
       submission.runSessionlessSlash,

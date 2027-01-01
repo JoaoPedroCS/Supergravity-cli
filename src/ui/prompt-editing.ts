@@ -264,9 +264,9 @@ export function replaceTextRange(state: InputState, start: number, end: number, 
   return replaceRange(state, start, end, replacement);
 }
 
-export function insertPasted(state: InputState, text: string): InputState {
+export function insertPasted(state: InputState, text: string, options?: { fold?: boolean }): InputState {
   const lineCount = countPasteLines(text);
-  if (lineCount < PASTE_FOLD_MIN_LINES) {
+  if (lineCount === 0 || (!options?.fold && lineCount < PASTE_FOLD_MIN_LINES)) {
     return insertAt(state, text);
   }
   const sel = getSelectionRange(state);
