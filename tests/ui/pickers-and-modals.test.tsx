@@ -3784,6 +3784,23 @@ describe("help overlay", () => {
     });
     expect(onSelectItem).toHaveBeenCalledTimes(1);
     expect(onSelectItem).toHaveBeenCalledWith(expect.objectContaining({ id: "/compact" }));
+
+    await act(async () => {
+      tty.rerender(
+        React.createElement(HelpOverlay, {
+          availableCommands: [{ name: "compact", description: "Compact context" }],
+          columns: 80,
+          maxHeightRows: 16,
+          instanceKey: 2,
+          onClose,
+          onSelectItem,
+        }),
+      );
+    });
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => !f.includes("Search: /compact"));
+    await pressEsc(tty.stdin);
+    expect(onClose).toHaveBeenCalledTimes(1);
     await tty.unmount();
   });
 });

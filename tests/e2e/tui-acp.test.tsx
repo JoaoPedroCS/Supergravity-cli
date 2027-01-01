@@ -5945,6 +5945,28 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFast(() => expect(store.listSessions()).toHaveLength(sessionsBefore.length + 1));
       await flushMicrotasks();
       expect(store.listSessions()).toHaveLength(sessionsBefore.length + 1);
+
+      // Selecting /help from the command palette must not leave the palette frozen
+      await writeKeys(instance, ["\u0010"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Search:"),
+      );
+      await writeKeys(instance, ["/help"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("/help, /commands"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => !f.includes("Search:"),
+      );
+      await writeKeys(instance, ["ok"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("> ok"),
+      );
       expect(server.invariantErrors).toEqual([]);
     });
 

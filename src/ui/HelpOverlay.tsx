@@ -15,6 +15,7 @@ export interface HelpOverlayProps {
   availableCommands: readonly AvailableCommand[];
   columns: number;
   maxHeightRows: number;
+  instanceKey?: unknown;
   onClose: () => void;
   onSelectItem?: (item: HelpItem) => void;
 }
@@ -88,6 +89,7 @@ export function HelpOverlay({
   availableCommands,
   columns,
   maxHeightRows,
+  instanceKey,
   onClose,
   onSelectItem,
 }: HelpOverlayProps): React.JSX.Element {
@@ -120,6 +122,9 @@ export function HelpOverlay({
 
   const previousStartRef = useRef(0);
   const consumedRef = useRef(false);
+  useLayoutEffect(() => {
+    consumedRef.current = false;
+  }, [instanceKey]);
   const fitted = fitPaletteWindow(filteredItems, nav.selectedIndex, previousStartRef.current, bodyBudget);
   useLayoutEffect(() => {
     previousStartRef.current = fitted.start;

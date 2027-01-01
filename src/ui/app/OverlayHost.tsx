@@ -392,6 +392,7 @@ function OverlayHostContent({
       return (
         <LazyHelpOverlay
           key="help"
+          instanceKey={overlay}
           availableCommands={session?.availableCommands ?? []}
           columns={columns}
           maxHeightRows={overlayBudgetRows}

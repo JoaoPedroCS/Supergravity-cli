@@ -659,6 +659,9 @@ export function usePromptSubmission({
       };
 
       if (localDef) {
+        if (localDef.name === "help") {
+          return;
+        }
         if (session === null && !isSessionlessSlashCommand(localDef.name)) {
           setBannerError("No active session");
           return;
