@@ -380,6 +380,7 @@ function OverlayHostContent({
     case "diff":
       return (
         <LazyDiffOverlay
+          key={overlay.instanceId}
           instanceId={overlay.instanceId}
           session={store.getActiveSession()}
           baseRef={overlay.baseRef}

@@ -4721,39 +4721,6 @@ describe("/diff overlay", () => {
     await tty.unmount();
   });
 
-  it("ignores a late load and quote after the owner switches", async () => {
-    let finish!: (value: FileDiff) => void;
-    const reader = {
-      ...readerFor(REPO),
-      readDiff: vi.fn(
-        () =>
-          new Promise<FileDiff>((resolve) => {
-            finish = resolve;
-          }),
-      ),
-    };
-    const quote = vi.fn(() => true);
-    const element = (id: string) => (
-      <DiffOverlay
-        session={modelSession({ sessionId: sid(id) })}
-        folder="/work/repo"
-        columns={120}
-        maxHeightRows={20}
-        reader={reader}
-        onQuote={quote}
-        onClose={vi.fn()}
-      />
-    );
-    const tty = await renderTty(element("first"), { columns: 120, rows: 24 });
-    await vi.waitFor(() => expect(reader.readDiff).toHaveBeenCalledOnce());
-    await act(async () => tty.rerender(element("second")));
-    await act(async () => finish(DIFFS["staged:a.txt"]!));
-    await press(tty, "a");
-    expect(quote).not.toHaveBeenCalled();
-    expect(tty.getLastFrame()).not.toContain("staged-one");
-    await tty.unmount();
-  });
-
   it("moves between files, opens the staged and unstaged diffs of one file separately, jumps hunks and closes on Esc", async () => {
     const onClose = vi.fn();
     const tty = await renderTty(

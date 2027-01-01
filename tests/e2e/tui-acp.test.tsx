@@ -1143,7 +1143,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(frame, (f) => f.includes("Untracked (1)") && f.includes("+ changed"));
           expect(frame()).toContain("- two");
           expect(frame()).toContain("Not attributed to sessions");
-          await press("q");
+          const next = await client.createSession(absPath(workspaceRoot));
+          await act(async () => store.setActiveSession(next));
+          await waitForFrame(frame, (f) => !f.includes("Not attributed to sessions") && f.includes("Ctx:"));
+          await press("/diff");
+          await press("\r");
+          await waitForFrame(frame, (f) => f.includes("Not attributed to sessions"));
+          await press(showHints ? "q" : "\x1b[27u");
           await waitForFrame(frame, (f) => !f.includes("Not attributed to sessions") && f.includes("Ctx:"));
           expect(server.prompts).toEqual([]);
         } finally {
