@@ -38,6 +38,14 @@ import { dispatchPromptKeyAction, routePromptKey } from "./prompt-key-router.js"
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
 import { computeVisualRows, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { IDLE_HISTORY_NAV, type HistoryNav } from "./prompt-history.js";
+import {
+  EMPTY_UNDO_STACK,
+  applyRedo,
+  applyUndo,
+  recordUndoEdit,
+  type UndoEditKind,
+  type UndoStack,
+} from "./prompt-undo.js";
 import { PromptWindow, promptInsets, promptBodyRows, promptPlaceholder } from "./prompt-window.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { cellWidth, useTerminalSize } from "./text-layout.js";
@@ -229,6 +237,7 @@ export const PromptInput = React.memo(function PromptInput({
   const localStash = useRef<string | null>(null);
   const stashRef = stash ?? localStash;
   const promptKillRef = useRef("");
+  const undoStackRef = useRef<UndoStack>(EMPTY_UNDO_STACK);
   const consumedDraftIdRef = useRef<number | null>(null);
   const visualRowsRef = useRef<VisualRowsCache | null>(null);
   const windowStartRef = useRef(0);
@@ -252,20 +261,35 @@ export const PromptInput = React.memo(function PromptInput({
   consumePriorKeyRef.current = consumePriorKey;
 
   const commitStateInternal = useCallback(
-    (next: InputState, preserveDesiredCol = false, preserveHistoryNav = false, persist = true): void => {
+    (
+      next: InputState,
+      preserveDesiredCol = false,
+      preserveHistoryNav = false,
+      persist = true,
+      undoKind: UndoEditKind | "none" = "separate",
+    ): void => {
+      const prev = stateRef.current;
       if (!preserveDesiredCol) {
         desiredColRef.current = null;
       }
-      if (!preserveHistoryNav && next.value !== stateRef.current.value) {
+      if (!preserveHistoryNav && next.value !== prev.value) {
         historyNavRef.current = IDLE_HISTORY_NAV;
       }
-      const changed = next.value !== stateRef.current.value;
+      const changed = next.value !== prev.value;
       if (changed) {
         next = {
           ...next,
           dropdownDismissed: false,
           suggestionNavigated: false,
         };
+      }
+      if (undoKind !== "none" && !shellIsActiveRef.current()) {
+        undoStackRef.current = recordUndoEdit(
+          undoStackRef.current,
+          snapshotFromState(prev),
+          snapshotFromState(next),
+          undoKind,
+        );
       }
       stateRef.current = next;
       setState(next);
@@ -277,14 +301,19 @@ export const PromptInput = React.memo(function PromptInput({
     [],
   );
   const commitState = useCallback(
-    (next: InputState, preserveDesiredCol = false, preserveHistoryNav = false): void => {
-      commitStateInternal(next, preserveDesiredCol, preserveHistoryNav, true);
+    (
+      next: InputState,
+      preserveDesiredCol = false,
+      preserveHistoryNav = false,
+      undoKind: UndoEditKind | "none" = "separate",
+    ): void => {
+      commitStateInternal(next, preserveDesiredCol, preserveHistoryNav, true, undoKind);
     },
     [commitStateInternal],
   );
   const commitShellState = useCallback(
     (next: InputState): void => {
-      commitStateInternal(next, false, false, false);
+      commitStateInternal(next, false, false, false, "none");
     },
     [commitStateInternal],
   );
@@ -298,24 +327,37 @@ export const PromptInput = React.memo(function PromptInput({
     loadPastedImage,
     ...(workspaceRoot ? { cwd: workspaceRoot } : {}),
   });
+  const resetUndoStack = useCallback((): void => {
+    undoStackRef.current = EMPTY_UNDO_STACK;
+  }, []);
+  const resetSessionEditState = useCallback((): void => {
+    undoStackRef.current = EMPTY_UNDO_STACK;
+    promptKillRef.current = "";
+  }, []);
   const resetInputInternal = useCallback(
-    (next: InputState, persist: boolean): void => {
+    (next: InputState, persist: boolean, undoKind: UndoEditKind | "none" = "separate"): void => {
       paste.invalidate();
       desiredColRef.current = null;
       historyNavRef.current = IDLE_HISTORY_NAV;
-      commitStateInternal({ ...next, dropdownDismissed: false, suggestionNavigated: false }, false, false, persist);
+      commitStateInternal(
+        { ...next, dropdownDismissed: false, suggestionNavigated: false },
+        false,
+        false,
+        persist,
+        undoKind,
+      );
     },
     [commitStateInternal, paste.invalidate],
   );
   const resetInput = useCallback(
     (next: InputState): void => {
-      resetInputInternal(next, true);
+      resetInputInternal(next, true, "separate");
     },
     [resetInputInternal],
   );
   const resetShellInput = useCallback(
     (next: InputState): void => {
-      resetInputInternal(next, false);
+      resetInputInternal(next, false, "none");
     },
     [resetInputInternal],
   );
@@ -346,6 +388,7 @@ export const PromptInput = React.memo(function PromptInput({
       }
       prevSessionKeyRef.current = nextSessionKey;
       activeSlotKeyRef.current = nextSlotKey;
+      resetSessionEditState();
       paste.invalidate();
       disarmChord();
       if (historySearchRef.current.isActive()) historySearchRef.current.close();
@@ -356,13 +399,13 @@ export const PromptInput = React.memo(function PromptInput({
         nextPromptState !== null ? isEmptyDraft(nextPromptState) : wasShell || isEmptyDraft(stateRef.current);
       if (!shell.restoreParked(nextSessionKey, promptIsEmpty)) {
         if (nextPromptState !== null) {
-          resetInputInternal(nextPromptState, false);
+          resetInputInternal(nextPromptState, false, "none");
         } else if (wasShell) {
-          resetInputInternal(EMPTY_STATE, false);
+          resetInputInternal(EMPTY_STATE, false, "none");
         }
       }
     },
-    [paste.invalidate, disarmChord, shell.parkCurrent, shell.restoreParked, resetInputInternal],
+    [resetSessionEditState, paste.invalidate, disarmChord, shell.parkCurrent, shell.restoreParked, resetInputInternal],
   );
   const syncSessionSlotRef = useRef<() => void>(() => {});
   syncSessionSlotRef.current = () => {
@@ -410,7 +453,8 @@ export const PromptInput = React.memo(function PromptInput({
     commitState,
     resetInput,
     onSubmit: (text) => {
-      if (clearOnSubmit) resetInput(EMPTY_STATE);
+      resetUndoStack();
+      if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
       onSubmit(text);
     },
     slashFilter,
@@ -451,8 +495,11 @@ export const PromptInput = React.memo(function PromptInput({
       if (options?.stash !== false) {
         const { text } = collectAttachments(current);
         stashRef.current = text.trim().length > 0 ? text : null;
+        resetInput(EMPTY_STATE);
+      } else {
+        resetUndoStack();
+        resetInputInternal(EMPTY_STATE, true, "none");
       }
-      resetInput(EMPTY_STATE);
       return true;
     },
     restore: (draft) => {
@@ -477,7 +524,8 @@ export const PromptInput = React.memo(function PromptInput({
   ): void => {
     const { text, images, displayText, imagesFirst } = collectAttachments(current);
     stashRef.current = null;
-    if (clearOnSubmit) resetInput(EMPTY_STATE);
+    resetUndoStack();
+    if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
     if (images.length > 0) {
       handler(text, { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) });
     } else {
@@ -635,6 +683,18 @@ export const PromptInput = React.memo(function PromptInput({
         shellRecall: shell.memory.recall,
         visualRowsOf,
         commitState,
+        undo: () => {
+          const applied = applyUndo(undoStackRef.current, snapshotFromState(stateRef.current));
+          if (!applied) return;
+          undoStackRef.current = applied.stack;
+          commitStateInternal(restoreDraftSnapshot(applied.snapshot), false, false, true, "none");
+        },
+        redo: () => {
+          const applied = applyRedo(undoStackRef.current, snapshotFromState(stateRef.current));
+          if (!applied) return;
+          undoStackRef.current = applied.stack;
+          commitStateInternal(restoreDraftSnapshot(applied.snapshot), false, false, true, "none");
+        },
         openHistorySearch: () =>
           historySearch.open({
             value: current.value,

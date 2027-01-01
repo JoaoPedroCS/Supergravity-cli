@@ -21,6 +21,8 @@ import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js"
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
 import { PromptInput, type PromptInputHandle, type PromptInputProps } from "../../src/ui/PromptInput.js";
 import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
+import { routePromptKey } from "../../src/ui/prompt-key-router.js";
+import { EMPTY_STATE } from "../../src/ui/prompt-editing.js";
 import { CHORD_TIMEOUT_MS } from "../../src/ui/use-key-chord.js";
 import {
   computeMouseSelection,
@@ -2552,5 +2554,130 @@ describe("Enter batched with other input", () => {
     const { type, submit } = await renderInput();
     await type("\u001b[200~a\u001b[31mb\u001b[0mc\u0007d\u0008e\u001b[201~");
     expect(await submit()).toBe("abcde");
+  });
+});
+
+describe("PromptInput undo and redo", () => {
+  const CTRL_UNDERSCORE = "\x1f";
+  const ALT_Z = "\u001bz";
+  const ALT_SHIFT_Z = "\u001bZ";
+
+  it("coalesces adjacent typing and breaks groups on cursor moves without recording a move", async () => {
+    const h = await renderInput();
+    await h.press("f", "o", "o", L, R, "b", "a", "r");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> foo");
+    expect(h.frame()).not.toContain("foobar");
+    await h.press(ALT_Z);
+    expect(h.frame()).not.toContain("foo");
+    await h.press(ALT_SHIFT_Z);
+    expect(h.frame()).toContain("> foo");
+    await h.press(ALT_SHIFT_Z);
+    expect(h.frame()).toContain("> foobar");
+    expect(await h.submit()).toBe("foobar");
+  });
+
+  it("coalesces repeated same-direction deletion and separates opposite directions", async () => {
+    const h = await renderInput();
+    await h.press("abcdef", L, L, BS, BS);
+    expect(h.frame()).toContain("> abef");
+    await h.press(FWD_DEL, FWD_DEL);
+    expect(h.frame()).toContain("> ab");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> abef");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> abcdef");
+    expect(await h.submit()).toBe("abcdef");
+  });
+
+  it("recovers deleted image chips and folded paste chips on undo", async () => {
+    const h = await renderInput();
+    await h.press("see ", CTRL_V, BS, BS);
+    expect(h.frame()).not.toContain("[Image #1]");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("see [Image #1]");
+    await h.press("\r");
+    expect(h.submits()).toEqual([["see", chipOf("see [Image #1] ")]]);
+
+    await h.press("log ", paste(PASTE_12), BS);
+    expect(h.frame()).not.toContain("[Pasted 12 lines]");
+    await h.press(ALT_Z);
+    expect(h.frame()).toContain("[Pasted 12 lines]");
+    expect(await h.submit()).toBe(`log ${PASTE_12}`);
+  });
+
+  it("treats paste, completion, yank, and external editor replacement as separate edits and clears redo on new edit", async () => {
+    const editDraft = vi.fn(async () => ({ kind: "edited" as const, text: "edited externally" }));
+    const h = await renderInput({
+      availableCommands: SAMPLE_COMMANDS,
+      editDraft,
+    });
+    await h.press("/goa", "\t");
+    expect(h.frame()).toContain("> /goal ");
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> /goa");
+    await h.press(CTRL_U, "keep ", "\u0019");
+    expect(h.frame()).toContain("> keep /goa");
+    await h.press(ALT_Z);
+    expect(h.frame()).toContain("> keep ");
+    await h.press("x");
+    await h.press(ALT_SHIFT_Z);
+    expect(h.frame()).toContain("> keep x");
+
+    await h.press(CTRL_G);
+    await vi.waitFor(() => expect(h.frame()).toContain("edited externally"));
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("> keep x");
+    expect(await h.submit()).toBe("keep x");
+  });
+
+  it("resets undo state on submission and session change, and caps the stack at 50 entries", async () => {
+    const h = await renderInput({ sessionKey: "s-1" });
+    await h.press("first", "\r", CTRL_UNDERSCORE);
+    expect(h.frame()).not.toContain("> first");
+
+    for (let i = 0; i < 60; i += 1) {
+      await h.press(paste(`${i},`));
+    }
+    for (let i = 0; i < 55; i += 1) {
+      await h.press(CTRL_UNDERSCORE);
+    }
+    const remaining = (await h.submit()) as string;
+    expect(remaining.split(",").filter(Boolean)).toHaveLength(10);
+
+    await h.press("before-switch");
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} sessionKey="s-2" />);
+    });
+    await h.press(CTRL_UNDERSCORE);
+    expect(h.frame()).toContain("before-switch");
+
+    const baseKey = {
+      upArrow: false,
+      downArrow: false,
+      leftArrow: false,
+      rightArrow: false,
+      pageDown: false,
+      pageUp: false,
+      home: false,
+      end: false,
+      return: false,
+      escape: false,
+      ctrl: false,
+      shift: false,
+      tab: false,
+      backspace: false,
+      delete: false,
+      meta: false,
+      super: false,
+      hyper: false,
+      capsLock: false,
+      numLock: false,
+    };
+    const ctx = { shellActive: false, hasOpenHelp: false, hasIdleNavigate: false };
+    expect(routePromptKey(EMPTY_STATE, "_", { ...baseKey, ctrl: true }, ctx)).toEqual({ kind: "undo" });
+    expect(routePromptKey(EMPTY_STATE, "\x1f", baseKey, ctx)).toEqual({ kind: "undo" });
+    expect(routePromptKey(EMPTY_STATE, "z", { ...baseKey, meta: true }, ctx)).toEqual({ kind: "undo" });
+    expect(routePromptKey(EMPTY_STATE, "Z", { ...baseKey, meta: true, shift: true }, ctx)).toEqual({ kind: "redo" });
   });
 });

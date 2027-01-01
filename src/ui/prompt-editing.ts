@@ -424,7 +424,7 @@ function nextWordBoundary(value: string, cursor: number): number {
   return i;
 }
 
-function deleteSelectionOrBackward(state: InputState): InputState {
+function deleteSelectionOrBackward(state: InputState): EditResult {
   const sel = getSelectionRange(state);
   if (sel) {
     return replaceRange(state, sel.start, sel.end);
@@ -432,10 +432,13 @@ function deleteSelectionOrBackward(state: InputState): InputState {
   if (state.cursor <= 0) {
     return state;
   }
-  return replaceRange(state, prevGraphemeBoundary(state.value, state.cursor), state.cursor);
+  return {
+    ...replaceRange(state, prevGraphemeBoundary(state.value, state.cursor), state.cursor),
+    editKind: "delete_backward",
+  };
 }
 
-function deleteSelectionOrForward(state: InputState): InputState {
+function deleteSelectionOrForward(state: InputState): EditResult {
   const sel = getSelectionRange(state);
   if (sel) {
     return replaceRange(state, sel.start, sel.end);
@@ -443,34 +446,54 @@ function deleteSelectionOrForward(state: InputState): InputState {
   if (state.cursor >= state.value.length) {
     return state;
   }
-  return replaceRange(state, state.cursor, nextGraphemeBoundary(state.value, state.cursor));
+  return {
+    ...replaceRange(state, state.cursor, nextGraphemeBoundary(state.value, state.cursor)),
+    editKind: "delete_forward",
+  };
 }
 
-export type EditResult = InputState & { killed?: string };
+export type EditResult = InputState & {
+  killed?: string;
+  editKind?: "delete_backward" | "delete_forward";
+};
 
-function kill(state: InputState, from: number, to: number): EditResult {
-  return { ...replaceRange(state, from, to), killed: unfoldPastes(state.value.slice(from, to), state.pastes) };
+function kill(
+  state: InputState,
+  from: number,
+  to: number,
+  editKind?: "delete_backward" | "delete_forward",
+): EditResult {
+  return {
+    ...replaceRange(state, from, to),
+    killed: unfoldPastes(state.value.slice(from, to), state.pastes),
+    ...(editKind ? { editKind } : {}),
+  };
 }
 
-function killSelectionOr(state: InputState, from: number, to: number): EditResult {
+function killSelectionOr(
+  state: InputState,
+  from: number,
+  to: number,
+  editKind: "delete_backward" | "delete_forward",
+): EditResult {
   const sel = getSelectionRange(state);
-  return sel ? kill(state, sel.start, sel.end) : kill(state, from, to);
+  return sel ? kill(state, sel.start, sel.end) : kill(state, from, to, editKind);
 }
 
 function killToLineStart(state: InputState): EditResult {
-  return kill(state, lineStart(state.value, state.cursor), state.cursor);
+  return kill(state, lineStart(state.value, state.cursor), state.cursor, "delete_backward");
 }
 
 function killToLineEnd(state: InputState): EditResult {
-  return kill(state, state.cursor, lineEnd(state.value, state.cursor));
+  return kill(state, state.cursor, lineEnd(state.value, state.cursor), "delete_forward");
 }
 
 function deleteWordBackward(state: InputState): EditResult {
-  return killSelectionOr(state, prevWordBoundary(state.value, state.cursor), state.cursor);
+  return killSelectionOr(state, prevWordBoundary(state.value, state.cursor), state.cursor, "delete_backward");
 }
 
 function deleteWordForward(state: InputState): EditResult {
-  return killSelectionOr(state, state.cursor, nextWordBoundary(state.value, state.cursor));
+  return killSelectionOr(state, state.cursor, nextWordBoundary(state.value, state.cursor), "delete_forward");
 }
 
 export function moveCursor(state: InputState, nextCursor: number, extendSelection: boolean): InputState {

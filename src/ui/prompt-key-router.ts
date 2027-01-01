@@ -19,6 +19,7 @@ import {
   splitTrailingEnter,
 } from "./prompt-keys.js";
 import { stepHistory, type HistoryNav } from "./prompt-history.js";
+import type { UndoEditKind } from "./prompt-undo.js";
 import { isSoftWrappedRow, moveCursorVerticallyVisual, visualRowOf, type VisualRow } from "./prompt-wrap.js";
 import { extractPrintableInput } from "./terminal.js";
 
@@ -44,8 +45,10 @@ export type PromptKeyAction =
   | { kind: "open_switcher" }
   | { kind: "idle_right" }
   | { kind: "home_or_end"; toEnd: boolean; shift: boolean }
+  | { kind: "undo" }
+  | { kind: "redo" }
   | { kind: "yank" }
-  | { kind: "edit"; next: InputState; killed?: string }
+  | { kind: "edit"; next: InputState; killed?: string; editKind?: "delete_backward" | "delete_forward" }
   | { kind: "open_help" }
   | { kind: "paste_text"; text: string }
   | { kind: "insert_and_return"; text: string }
@@ -137,14 +140,31 @@ export function routePromptKey(
     return { kind: "home_or_end", toEnd: key.end, shift: key.shift };
   }
 
+  if (!key.meta && ((key.ctrl && input === "_") || input === "\x1f")) {
+    return { kind: "undo" };
+  }
+
+  if (key.meta && !key.ctrl && (input === "Z" || (key.shift && input.toLowerCase() === "z"))) {
+    return { kind: "redo" };
+  }
+
+  if (key.meta && !key.ctrl && !key.shift && input === "z") {
+    return { kind: "undo" };
+  }
+
   if (key.ctrl && !key.shift && !key.meta && input === "y") {
     return { kind: "yank" };
   }
 
   const edited = handleEditingKey(current, input, key);
   if (edited !== null) {
-    const { killed, ...next } = edited;
-    return killed ? { kind: "edit", next, killed } : { kind: "edit", next };
+    const { killed, editKind, ...next } = edited;
+    return {
+      kind: "edit",
+      next,
+      ...(killed ? { killed } : {}),
+      ...(editKind ? { editKind } : {}),
+    };
   }
 
   if (input === "?" && !key.ctrl && !key.meta && isEmptyPromptInput(current) && !ctx.shellActive && ctx.hasOpenHelp) {
@@ -192,7 +212,14 @@ export interface PromptKeyDispatchDeps {
   shellStash: string | null;
   shellRecall: readonly string[];
   visualRowsOf: (state: Pick<InputState, "value" | "pastes">) => readonly VisualRow[];
-  commitState: (next: InputState, preserveDesiredCol?: boolean, preserveHistoryNav?: boolean) => void;
+  commitState: (
+    next: InputState,
+    preserveDesiredCol?: boolean,
+    preserveHistoryNav?: boolean,
+    undoKind?: UndoEditKind | "none",
+  ) => void;
+  undo: () => void;
+  redo: () => void;
   openHistorySearch: () => void;
   dropdownEscape: (current: InputState) => boolean;
   dropdownTab: (current: InputState) => void;
@@ -338,16 +365,22 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       deps.commitState(moveCursor(current, target, action.shift));
       return;
     }
+    case "undo":
+      if (!deps.shellActive) deps.undo();
+      return;
+    case "redo":
+      if (!deps.shellActive) deps.redo();
+      return;
     case "yank":
       if (deps.killRef.current.length > 0) {
-        deps.commitState(insertAt(current, deps.killRef.current));
+        deps.commitState(insertAt(current, deps.killRef.current), false, false, "separate");
       }
       return;
     case "edit":
       if (action.killed) {
         deps.killRef.current = sanitizeInput(action.killed);
       }
-      deps.commitState(action.next);
+      deps.commitState(action.next, false, false, action.editKind ?? "separate");
       return;
     case "open_help":
       deps.onOpenHelp?.();
@@ -356,11 +389,16 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       if (!deps.handleShellPaste(action.text)) deps.insertPastedText(action.text);
       return;
     case "insert_and_return":
-      deps.commitState(insertAt(current, action.text));
+      deps.commitState(insertAt(current, action.text), false, false, "separate");
       deps.handleReturn(deps.stateRef.current);
       return;
     case "insert_text":
-      deps.commitState(insertAt(current, action.text));
+      deps.commitState(
+        insertAt(current, action.text),
+        false,
+        false,
+        getSelectionRange(current) === null ? "insert" : "separate",
+      );
       return;
   }
 }
