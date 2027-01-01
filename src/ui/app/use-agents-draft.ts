@@ -19,7 +19,7 @@ export interface AgentsDraftDeps {
   defaults: NewSessionDefaults | null;
   closeOverlay: () => void;
   onError: (message: string) => void;
-  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
+  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[], snapshot?: DraftSnapshot) => void;
   readDraft?: () => DraftSnapshot | null;
   clearDraft?: (submittedDraft?: DraftSnapshot | null) => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
@@ -108,7 +108,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     try {
       await d.client.sendPrompt(sessionId, text, attachments);
     } catch (error) {
-      d.restorePrompt(sessionId, attachments?.displayText ?? text, attachments?.images);
+      d.restorePrompt(sessionId, attachments?.displayText ?? text, attachments?.images, submittedDraft ?? undefined);
       d.onError(`Failed to send prompt: ${errorMessage(error)}`);
     }
     return true;

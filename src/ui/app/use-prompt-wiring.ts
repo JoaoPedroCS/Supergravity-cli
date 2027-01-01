@@ -8,6 +8,7 @@ import type { PromptImage } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import { type ClipboardTextWriter, type CopyTarget, copyNotice } from "../copy-targets.js";
 import type { PendingDraft, PromptInputHandle } from "../PromptInput.js";
+import type { DraftSnapshot } from "../prompt-editing.js";
 import { formatToolCallDocument, resolveViewTarget, type ToolViewTarget } from "../tool-call-view.js";
 
 export type ScopedPendingDraft = Omit<PendingDraft, "id" | "sessionId"> & { sessionId: SessionId };
@@ -30,7 +31,7 @@ export interface UsePromptWiringOptions {
 export interface PromptWiring {
   pendingDraft: PendingDraft | null;
   restoreDraft: (draft: ScopedPendingDraft) => void;
-  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
+  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[], snapshot?: DraftSnapshot) => void;
   clearPendingDraft: (id: number) => void;
   bumpHistoryRevision: () => void;
   historyEntries: readonly string[];
@@ -118,8 +119,13 @@ export function usePromptWiring({
   );
 
   const restorePrompt = useCallback(
-    (sessionId: SessionId, text: string, images?: PromptImage[]) => {
-      restoreDraft(images ? { sessionId, text, images } : { sessionId, text });
+    (sessionId: SessionId, text: string, images?: PromptImage[], snapshot?: DraftSnapshot) => {
+      restoreDraft({
+        sessionId,
+        text,
+        ...(images ? { images } : {}),
+        ...(snapshot ? { snapshot } : {}),
+      });
     },
     [restoreDraft],
   );

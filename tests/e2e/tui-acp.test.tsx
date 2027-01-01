@@ -6277,5 +6277,68 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       }
       expect(server.invariantErrors).toEqual([]);
     });
+
+    it("preserves literal paste, folded pastes, and cursor position when an Agents submission fails", async () => {
+      let failFirst = true;
+      const { instance, server } = await mountRealApp({
+        availableCommands: [{ name: "deslop", description: "Clean up code" }],
+        onSessionPrompt: (msg, child) => {
+          const sessionId = (msg.params as { sessionId: string }).sessionId;
+          if (failFirst) {
+            failFirst = false;
+            child.respondError(msg.id!, -32603, "first send failed");
+            return;
+          }
+          child.notify("session/update", {
+            sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Sent ok." } },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      });
+
+      // 1. Pasted literal $deslop in Agents -> failed send -> Enter sends literal "$deslop", not "/deslop".
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Agents"),
+      );
+      await writeKeys(instance, ["\u001b[200~$deslop\u001b[201~"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("$deslop"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Failed to send prompt") && f.includes("> $deslop"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFast(() => expect(server.prompts).toHaveLength(2));
+      expect(server.prompts[1]!.prompt).toEqual([{ type: "text", text: "$deslop" }]);
+
+      // 2. Folded paste + mid-draft cursor position in Agents -> failed send -> both preserved on restore.
+      failFirst = true;
+      await writeKeys(instance, ["\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Agents"),
+      );
+      const tenLines = Array.from({ length: 10 }, (_, i) => `line-${i + 1}`).join("\n");
+      await writeKeys(instance, ["ab", "\u001b[200~" + tenLines + "\u001b[201~", "\u001b[D", "\u001b[D"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("ab[Pasted 10 lines]"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Failed to send prompt") && f.includes("ab[Pasted 10 lines]"),
+      );
+      await writeKeys(instance, ["X", "\r"]);
+      await waitForFast(() => expect(server.prompts).toHaveLength(4));
+      expect(server.prompts[3]!.prompt).toEqual([{ type: "text", text: `aXb${tenLines}` }]);
+      expect(server.invariantErrors).toEqual([]);
+    });
   });
 });

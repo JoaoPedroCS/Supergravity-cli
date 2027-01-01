@@ -2,6 +2,7 @@ import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, us
 import type { SessionId } from "../../domain/ids.js";
 import type { PromptImage } from "../../types/acp.js";
 import type { CopyTarget } from "../copy-targets.js";
+import type { DraftSnapshot } from "../prompt-editing.js";
 import type { ToolViewTarget } from "../tool-call-view.js";
 import { useChunkSafeState } from "../use-chunk-safe-state.js";
 import { CHORD_TIMEOUT_MS } from "../use-key-chord.js";
@@ -267,7 +268,7 @@ export interface UseOverlayHandlersOptions {
   actions: ReturnType<typeof useSessionActions>;
   config: LocalConfigActions;
   submission: PromptSubmissionActions;
-  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[]) => void;
+  restorePrompt: (sessionId: SessionId, text: string, images?: PromptImage[], snapshot?: DraftSnapshot) => void;
   handleCopyTarget: (target: CopyTarget) => void;
   handleCopyToolView: (target: ToolViewTarget) => void;
   handleQuoteToolView: (target: ToolViewTarget) => boolean;
