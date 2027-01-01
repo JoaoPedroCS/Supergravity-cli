@@ -17,7 +17,6 @@ import {
   type WorkspaceListing,
 } from "../input/workspace-files.js";
 import type { FileIconMode } from "../store/local-config.js";
-import { fuzzyMatch } from "../util/fuzzy.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { EMPTY_STATE, type InputState } from "./prompt-editing.js";
 import { formatSlashCommandLabel } from "./slash-menu-layout.js";
@@ -116,6 +115,7 @@ export function usePromptDropdown({
   items: DropdownItem[];
   selectedIndex: number;
   emptyLabel: string | undefined;
+  highlightQuery: string;
   handleEscape: (current: InputState) => boolean;
   handleEnter: (current: InputState) => boolean;
   handleTab: (current: InputState) => void;
@@ -777,7 +777,7 @@ export function usePromptDropdown({
   const highlightedLineCount =
     lineCountKey !== null && lineCountState?.key === lineCountKey ? lineCountState.count : undefined;
   const highlightQuery =
-    mentionState && !stateSuppressed && activeSuggestions.length === 0 && activeSlashArgs.length === 0
+    activeMentions.length > 0
       ? normalizeMentionQuery(activeRange !== undefined || parsedMention?.partialRange ? pathQuery : literalQuery)
       : "";
   const items = useMemo<DropdownItem[]>(() => {
@@ -820,21 +820,20 @@ export function usePromptDropdown({
       const cleanPrefix = icon.length > 0 ? stripTerminalControls(`${icon} `) : "";
       const cleanPath = stripTerminalControls(displayPath);
       const label = `${cleanPrefix}${cleanPath}`;
-      const matched = highlightQuery.length > 0 ? fuzzyMatch(highlightQuery, cleanPath) : null;
-      const matchIndices =
-        matched && matched.indices.length > 0
-          ? cleanPrefix.length > 0
-            ? matched.indices.map((idx) => idx + cleanPrefix.length)
-            : matched.indices
-          : undefined;
+      const highlightOffset = cleanPrefix.length > 0 ? cleanPrefix.length : undefined;
       if (activeRange === undefined || entry.isDir) {
-        return { id: displayPath, label, ...(matchIndices ? { matchIndices } : {}) };
+        return { id: displayPath, label, ...(highlightOffset !== undefined ? { highlightOffset } : {}) };
       }
       const rangeDescription = formatMentionRangeDescription(
         activeRange,
         entryIndex === selectedIndex ? highlightedLineCount : undefined,
       );
-      return { id: displayPath, label, ...(matchIndices ? { matchIndices } : {}), ...rangeDescription };
+      return {
+        id: displayPath,
+        label,
+        ...(highlightOffset !== undefined ? { highlightOffset } : {}),
+        ...rangeDescription,
+      };
     });
   }, [
     activeSuggestions,
@@ -842,7 +841,6 @@ export function usePromptDropdown({
     activeSlashArgs,
     activeMentions,
     activeRange,
-    highlightQuery,
     selectedIndex,
     highlightedLineCount,
     fileIcons,
@@ -853,6 +851,7 @@ export function usePromptDropdown({
     items,
     selectedIndex,
     emptyLabel,
+    highlightQuery,
     handleEscape,
     handleEnter,
     handleTab,

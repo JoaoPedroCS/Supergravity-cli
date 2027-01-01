@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
 import { Box, Text } from "ink";
+import { fuzzyMatch } from "../util/fuzzy.js";
 import {
   collapseWhitespace,
   COLUMN_GAP,
@@ -17,6 +18,19 @@ export interface DropdownItem {
   descriptionTone?: "warning";
   group?: string;
   matchIndices?: readonly number[];
+  highlightOffset?: number;
+}
+
+export function computeHighlightIndices(label: string, query: string, offset = 0): readonly number[] | undefined {
+  if (query.length === 0) {
+    return undefined;
+  }
+  const target = offset > 0 ? label.slice(offset) : label;
+  const matched = fuzzyMatch(query, target);
+  if (!matched || matched.indices.length === 0) {
+    return undefined;
+  }
+  return offset > 0 ? matched.indices.map((idx) => idx + offset) : matched.indices;
 }
 
 export interface HighlightRun {
@@ -96,6 +110,7 @@ export interface PromptDropdownProps {
   columns: number;
   accentColor?: string;
   emptyLabel?: string;
+  highlightQuery?: string;
 }
 
 function startsGroup(items: readonly DropdownItem[], index: number, start: number): boolean {
@@ -167,6 +182,7 @@ export const PromptDropdown = React.memo(function PromptDropdown({
   columns,
   accentColor,
   emptyLabel,
+  highlightQuery,
 }: PromptDropdownProps): React.JSX.Element | null {
   const { accent, colorMode, semantic } = useTheme();
   const resolvedAccentColor = accentColor ?? accent;
@@ -252,10 +268,15 @@ export const PromptDropdown = React.memo(function PromptDropdown({
         const isSelected = start + index === selected;
         const showGroupHeader = startsGroup(items, start + index, start);
         const prefix = isSelected ? "▎ " : "  ";
+        const matchIndices =
+          item.matchIndices ??
+          (highlightQuery && highlightQuery.length > 0
+            ? computeHighlightIndices(item.label, highlightQuery, item.highlightOffset ?? 0)
+            : undefined);
 
         if (!hasDescriptions) {
           const singleWidth = Math.max(1, widths.availableRowWidth - 2);
-          const { runs } = buildHighlightedRuns(item.label, singleWidth, item.matchIndices);
+          const { runs } = buildHighlightedRuns(item.label, singleWidth, matchIndices);
           return (
             <Box key={item.id} flexDirection="column">
               {showGroupHeader ? (
@@ -284,7 +305,7 @@ export const PromptDropdown = React.memo(function PromptDropdown({
           );
         }
 
-        const { runs, width: renderedWidth } = buildHighlightedRuns(item.label, widths.nameColWidth, item.matchIndices);
+        const { runs, width: renderedWidth } = buildHighlightedRuns(item.label, widths.nameColWidth, matchIndices);
         const padSpaces = widths.nameColWidth > renderedWidth ? " ".repeat(widths.nameColWidth - renderedWidth) : "";
         return (
           <Box key={item.id} flexDirection="column">

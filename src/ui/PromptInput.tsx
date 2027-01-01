@@ -169,6 +169,7 @@ const NO_DROPDOWN = {
   items: [],
   selectedIndex: 0,
   emptyLabel: undefined,
+  highlightQuery: "",
   handleEscape: () => false,
   handleEnter: () => false,
   handleTab: () => {},
@@ -885,6 +886,7 @@ export const PromptInput = React.memo(function PromptInput({
           maxHeightRows={(maxRows ?? terminalRows) - promptRows}
           accentColor={caretColor}
           emptyLabel={dropdown.emptyLabel}
+          {...(dropdown.highlightQuery ? { highlightQuery: dropdown.highlightQuery } : {})}
         />
       )}
 

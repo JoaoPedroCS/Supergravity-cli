@@ -18,7 +18,12 @@ const listingOf = (entries: WorkspaceEntry[], extra: Partial<WorkspaceListing> =
 });
 import type { AvailableCommand, PromptImage } from "../../src/types/acp.js";
 import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
-import { buildHighlightedRuns, PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
+import {
+  buildHighlightedRuns,
+  computeHighlightIndices,
+  PromptDropdown,
+  type DropdownItem,
+} from "../../src/ui/PromptDropdown.js";
 import { PromptInput, type PromptInputHandle, type PromptInputProps } from "../../src/ui/PromptInput.js";
 import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
 import { routePromptKey } from "../../src/ui/prompt-key-router.js";
@@ -3177,6 +3182,32 @@ describe("PromptInput @ mention ranking, dirty boost, and match highlighting", (
       ],
       width: 12,
     });
+    expect(computeHighlightIndices("📄 src/ui/App.tsx", "app", 3)).toEqual([10, 11, 12]);
+    expect(computeHighlightIndices("📄 src/ui/App.tsx", "", 3)).toBeUndefined();
+
+    const manyItems: DropdownItem[] = Array.from({ length: 50 }, (_, index) => ({
+      id: `src/app-${index}.ts`,
+      label: `📄 src/app-${index}.ts`,
+      highlightOffset: 3,
+    }));
+    await act(async () => {
+      instance.rerender(
+        <PromptDropdown items={manyItems} selectedIndex={0} maxVisible={5} columns={40} highlightQuery="app" />,
+      );
+    });
+    const firstWindow = plain(instance.lastFrame() ?? "");
+    expect(firstWindow).toContain("src/app-0.ts");
+    expect(firstWindow).toContain("↓ 45 more");
+    expect(firstWindow).not.toContain("src/app-20.ts");
+
+    await act(async () => {
+      instance.rerender(
+        <PromptDropdown items={manyItems} selectedIndex={20} maxVisible={5} columns={40} highlightQuery="app" />,
+      );
+    });
+    const scrolledWindow = plain(instance.lastFrame() ?? "");
+    expect(scrolledWindow).toContain("src/app-20.ts");
+    expect(scrolledWindow).not.toContain("src/app-0.ts");
   });
 
   it("opens Command Palette on Ctrl+P in prompt owner, leaves shell and history search alone, and registers shortcut", async () => {
