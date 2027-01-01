@@ -479,6 +479,7 @@ export const PromptInput = React.memo(function PromptInput({
     commitState,
     resetInput,
     onSubmit: (text) => {
+      if (stashRef.current?.ephemeral) stashRef.current = null;
       resetUndoStack();
       if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
       onSubmit(text);
@@ -521,7 +522,7 @@ export const PromptInput = React.memo(function PromptInput({
       }
       if (options?.stash !== false) {
         const hasContent = current.value.trim().length > 0 || current.images.length > 0;
-        stashRef.current = hasContent ? snapshotFromState(current) : null;
+        stashRef.current = hasContent ? { ...snapshotFromState(current), ephemeral: true } : null;
         resetInput(EMPTY_STATE);
       } else {
         resetUndoStack();
@@ -586,7 +587,7 @@ export const PromptInput = React.memo(function PromptInput({
     handler: (text: string, attachments?: PromptAttachments) => void,
   ): void => {
     const { text, images, displayText, imagesFirst } = collectAttachments(current);
-    stashRef.current = null;
+    if (stashRef.current?.ephemeral) stashRef.current = null;
     resetUndoStack();
     if (clearOnSubmit) resetInputInternal(EMPTY_STATE, true, "none");
     if (images.length > 0) {

@@ -5899,13 +5899,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (f) => f.includes("stash") && f.includes("> /rename "),
       );
 
-      // Alt+S swaps back to "draft to keep"; clear both then test destructive /clear requires confirmation
+      // Submitting /rename title must preserve the protected stash so Alt+S restores "draft to keep"
+      await writeKeys(instance, ["My Title", "\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("My Title") && !f.includes("> /rename"),
+      );
       await writeKeys(instance, ["\u001bs"]);
       await waitForFrame(
         () => instance.lastFrame() ?? "",
-        (f) => f.includes("draft to keep"),
+        (f) => f.includes("> draft to keep"),
       );
-      await writeKeys(instance, ["\u0015", "\u001bs", "\u0015", "\u0010"]);
+      await writeKeys(instance, ["\u0015", "\u0010"]);
       await waitForFrame(
         () => instance.lastFrame() ?? "",
         (f) => f.includes("Search:"),

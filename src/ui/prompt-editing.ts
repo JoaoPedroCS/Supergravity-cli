@@ -17,6 +17,7 @@ export interface DraftSnapshot {
   cursor: number;
   images: readonly ImageAttachment[];
   pastes: readonly PasteAttachment[];
+  ephemeral?: boolean;
 }
 
 export interface DraftBinding {

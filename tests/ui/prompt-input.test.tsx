@@ -2827,6 +2827,8 @@ describe("PromptInput structured stash and Alt+S", () => {
     expect(h.frame()).toContain("> second");
     await h.press(ALT_S, "\r");
     expect(h.submits()).toEqual([["first", chipOf("first [Image #1] ")]]);
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("> second");
   });
 
   it("recalls structured Ctrl+C stash via ↑ without flattening chips or leaking into shell mode", async () => {
