@@ -2559,13 +2559,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
             release = () => child.respond(msg.id!, defaultSessionNewPayload("past-in"));
           },
         },
-        { startup: { filter: "", overrides: { modeId: "plan" }, prompt: "never send" } },
+        { startup: { filter: "Old", overrides: { modeId: "plan" }, prompt: "never send" } },
         { createInitial: false },
       );
       const frame = () => instance.lastFrame() ?? "";
       await waitForFrame(frame, (f) => f.includes("Old chat"));
       await writeKeys(instance, ["\r"]);
       await waitForFast(() => expect(server.requests.some((r) => r.method === "session/load")).toBe(true));
+      await waitForFrame(frame, (f) => f.includes("Loading past sessions"));
+      await writeKeys(instance, ["x", "\x1b[200~paste\x1b[201~", "\t"]);
+      expect(frame()).not.toMatch(/Oldx|paste|Archived/);
       await pressEsc(instance.stdin);
       await typeAndSubmit(instance, "/new");
       await waitForFast(() => expect(store.getActiveSessionId()).toBe("s-1"));

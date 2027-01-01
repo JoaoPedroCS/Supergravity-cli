@@ -26,7 +26,7 @@ export interface PastSessionSummary {
 }
 
 export type ResumeListState =
-  | { kind: "loading" }
+  | { kind: "loading"; resuming?: boolean }
   | { kind: "error"; message: string }
   | { kind: "empty" }
   | { kind: "populated"; sessions: readonly PastSessionSummary[] };
@@ -72,6 +72,7 @@ export function ResumePicker({
     }
   }, [listState.kind]);
 
+  const resuming = listState.kind === "loading" && listState.resuming;
   const pastSessions = listState.kind === "populated" ? listState.sessions : [];
 
   const [archived, setArchived] = React.useState(false);
@@ -120,6 +121,13 @@ export function ResumePicker({
 
   useSafeInput(
     (input, key, controls) => {
+      if (resuming) {
+        if (key.escape && isPlainKey(key)) {
+          controls.consume();
+          onClose();
+        }
+        return;
+      }
       if (changing.current) return;
       if (key.escape && !key.ctrl && !key.shift && key.eventType !== "repeat") {
         if (!queryInput.readValue()) controls.consume();
@@ -184,7 +192,7 @@ export function ResumePicker({
       singleShot: { instanceKey: listState },
       allowRepeat: true,
       onPaste: (text) => {
-        queryInput.insertText(text);
+        if (!resuming) queryInput.insertText(text);
       },
     },
   );
@@ -195,8 +203,9 @@ export function ResumePicker({
 
   const escHint = { keys: KEYS.esc, action: query ? "clear filter" : "back" };
   const filterHint = { keys: "Type", action: "to filter" };
-  const footerHints =
-    listState.kind === "error"
+  const footerHints = resuming
+    ? [{ keys: KEYS.esc, action: "cancel" }]
+    : listState.kind === "error"
       ? [{ keys: `${KEYS.enter} / ${KEYS.ctrlR}`, action: "retry" }, escHint, filterHint]
       : listState.kind === "loading"
         ? [escHint, filterHint]

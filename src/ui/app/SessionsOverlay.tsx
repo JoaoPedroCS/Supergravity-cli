@@ -512,7 +512,7 @@ export function SessionsOverlay({
     const owner = store.getActiveSessionId();
     const current = () =>
       mountedRef.current && !abort.signal.aborted && isCurrent?.() !== false && store.getActiveSessionId() === owner;
-    updateResumeListState({ kind: "loading" });
+    updateResumeListState({ kind: "loading", resuming: true });
     void loadResume(
       client,
       store,
