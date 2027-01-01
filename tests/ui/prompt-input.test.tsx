@@ -2910,6 +2910,22 @@ describe("PromptInput structured stash and Alt+S", () => {
     expect(h.submits()).toEqual([[`check ${PASTE_12}`, chipOf(`check [Image #1] ${PASTE_12}`, [PNG_A])]]);
   });
 
+  it("discards shell clipboard reads after returning to the prompt", async () => {
+    let finish!: (content: ClipboardContent) => void;
+    const h = await renderInput({
+      sessionKey: "shell",
+      onRunCommand: () => true,
+      readClipboardContent: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    await h.press("!", CTRL_V, "\x7f");
+    await act(async () => finish({ kind: "text", text: "shell-only" }));
+    await h.press("prompt", "\r");
+    expect(h.submits()).toEqual([["prompt"]]);
+  });
+
   it("invalidates pending clipboard and image-path reads when Alt+S stashes, swaps, or pops a draft", async () => {
     const clipboardResolvers: Array<{
       resolve: (content: { kind: "text"; text: string } | { kind: "image"; image: PromptImage }) => void;

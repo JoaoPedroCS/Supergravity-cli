@@ -18,6 +18,7 @@ import { stripTerminalControls } from "../util/terminal-text.js";
 
 interface PromptPasteOptions {
   stateRef: RefObject<InputState>;
+  captureOwner: () => () => boolean;
   commitState: (next: InputState, preserveLiteral?: boolean) => void;
   imagesSupported: boolean;
   onAttachError?: (message: string) => void;
@@ -36,6 +37,7 @@ export interface PromptPaste {
 
 export function usePromptPaste({
   stateRef,
+  captureOwner,
   commitState,
   imagesSupported,
   onAttachError,
@@ -55,7 +57,8 @@ export function usePromptPaste({
 
   const staleCheck = (): (() => boolean) => {
     const gen = genRef.current;
-    return () => !mountedRef.current || gen !== genRef.current;
+    const ownsInput = captureOwner();
+    return () => !mountedRef.current || gen !== genRef.current || !ownsInput();
   };
 
   const reportError = (error: unknown): void => {

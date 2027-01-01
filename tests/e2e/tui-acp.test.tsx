@@ -735,6 +735,35 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(frame()).toContain("keep me [Image #1]");
     });
 
+    it("checks the live draft slot before a clipboard result commits", async () => {
+      let finish!: (value: { kind: "text"; text: string }) => void;
+      const { store, client, sessionId, instance } = await mountRealApp(
+        {},
+        {
+          readClipboardContent: () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        },
+      );
+      const frame = () => instance.lastFrame() ?? "";
+      const b = await client.createSession(absPath("/workspace/app"));
+      await act(async () => {
+        store.setActiveSession(b);
+      });
+      await writeKeys(instance, ["savedB"]);
+      await act(async () => {
+        store.setActiveSession(sessionId!);
+      });
+      await writeKeys(instance, ["draftA", "\u0016"]);
+      await act(async () => {
+        finish({ kind: "text", text: "PASTED_A" });
+        store.setActiveSession(b);
+      });
+      await waitForFrame(frame, (f) => f.includes("> savedB"));
+      expect(frame()).not.toContain("PASTED_A");
+    });
+
     it("scopes failed-send restoration, clipboard reads, and external editor edits to the originating session across switches and close", async () => {
       const heldPrompts: Array<{ sessionId: string; reject: () => void }> = [];
       let resolveClipboard: ((img: { data: string; mimeType: string }) => void) | null = null;

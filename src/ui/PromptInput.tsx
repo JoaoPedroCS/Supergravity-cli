@@ -357,6 +357,12 @@ export const PromptInput = React.memo(function PromptInput({
     [commitStateInternal],
   );
   const paste = usePromptPaste({
+    captureOwner: () => {
+      const slot = activeSlotKeyRef.current;
+      const inShell = shellIsActiveRef.current();
+      return () =>
+        slot === (activeDraftBindingRef.current?.slotKey?.() ?? sessionKey) && inShell === shellIsActiveRef.current();
+    },
     stateRef,
     commitState: (next, preserveLiteral) => commitStateInternal(next, false, false, true, "separate", preserveLiteral),
     imagesSupported,
@@ -408,7 +414,10 @@ export const PromptInput = React.memo(function PromptInput({
     commitPromptState: commitState,
     resetInput: resetShellInput,
     onRun: onRunCommand,
-    ...(onShellActiveChange ? { onActiveChange: onShellActiveChange } : {}),
+    onActiveChange: (active, options) => {
+      paste.invalidate();
+      onShellActiveChange?.(active, options);
+    },
   });
   shellIsActiveRef.current = shell.isActive;
   const localChord = useKeyChord(chordController ? false : chordKeys && !disabled && !shell.active, turnKey);
