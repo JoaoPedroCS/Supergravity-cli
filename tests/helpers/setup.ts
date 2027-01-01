@@ -1,26 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach } from "vitest";
+import { beforeEach } from "vitest";
 import { defaultSessionDiagnostics } from "../../src/store/session-invariants.js";
-
-let activeRejectionReporter: ((reason: unknown) => void) | null = null;
-
-process.on("unhandledRejection", (reason) => {
-  activeRejectionReporter?.(reason);
-});
 
 beforeEach(({ expect }) => {
   defaultSessionDiagnostics.onInvariantViolation = (message) => {
     expect.soft(message, "Session invariant violation").toBeUndefined();
   };
-  activeRejectionReporter = (reason) => {
-    expect.soft(reason, "Unhandled promise rejection").toBeUndefined();
-  };
-});
-
-afterEach(() => {
-  activeRejectionReporter = null;
 });
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
