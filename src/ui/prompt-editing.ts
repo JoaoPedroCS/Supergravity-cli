@@ -10,6 +10,7 @@ export interface PasteAttachment {
   id: number;
   text: string;
   lineCount: number;
+  quoted?: boolean;
 }
 
 export interface DraftSnapshot {
@@ -276,7 +277,11 @@ export function replaceTextRange(state: InputState, start: number, end: number, 
   return replaceRange(state, start, end, replacement);
 }
 
-export function insertPasted(state: InputState, text: string, options?: { fold?: boolean }): InputState {
+export function insertPasted(
+  state: InputState,
+  text: string,
+  options?: { fold?: boolean; quoted?: boolean },
+): InputState {
   const lineCount = countPasteLines(text);
   if (lineCount === 0 || (!options?.fold && lineCount < PASTE_FOLD_MIN_LINES)) {
     return insertAt(state, text);
@@ -284,7 +289,47 @@ export function insertPasted(state: InputState, text: string, options?: { fold?:
   const sel = getSelectionRange(state);
   const baseState = sel ? replaceRange(state, sel.start, sel.end) : state;
   const id = baseState.pastes.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-  return replaceRange(baseState, baseState.cursor, baseState.cursor, pasteChipChar(id), [], [{ id, text, lineCount }]);
+  const attachment: PasteAttachment = { id, text, lineCount, ...(options?.quoted ? { quoted: true } : {}) };
+  return replaceRange(baseState, baseState.cursor, baseState.cursor, pasteChipChar(id), [], [attachment]);
+}
+
+function findLeadingQuotedPaste(
+  snapshot: Pick<DraftSnapshot, "value" | "pastes"> | undefined,
+): { index: number; paste: PasteAttachment } | null {
+  if (!snapshot || snapshot.pastes.length === 0) return null;
+  const { value, pastes } = snapshot;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (/\s/.test(ch)) continue;
+    const pId = pasteChipId(ch);
+    if (pId === null) return null;
+    const paste = pastes.find((item) => item.id === pId);
+    if (!paste || paste.text.trim().length === 0) continue;
+    if (paste.quoted && paste.text.trimStart().startsWith("/")) {
+      return { index: i, paste };
+    }
+    return null;
+  }
+  return null;
+}
+
+export function hasLeadingQuotedSlash(snapshot: Pick<DraftSnapshot, "value" | "pastes"> | undefined): boolean {
+  return findLeadingQuotedPaste(snapshot) !== null;
+}
+
+export function unfoldLeadingQuotedPaste(snapshot: DraftSnapshot): DraftSnapshot | null {
+  const found = findLeadingQuotedPaste(snapshot);
+  if (!found) return null;
+  const { index, paste } = found;
+  const value = snapshot.value.slice(0, index) + paste.text + snapshot.value.slice(index + 1);
+  const pastes = snapshot.pastes.filter((item) => item.id !== paste.id);
+  return {
+    ...snapshot,
+    value,
+    cursor: index + paste.text.length,
+    pastes,
+    literalInput: true,
+  };
 }
 
 export function attachImage(state: InputState, image: PromptImage): InputState {

@@ -590,7 +590,7 @@ export const PromptInput = React.memo(function PromptInput({
       const current = stateRef.current;
       const atEnd: InputState = { ...current, cursor: current.value.length, selectionAnchor: null };
       const withSeparator = atEnd.value.length > 0 && !/\s$/.test(atEnd.value) ? insertAt(atEnd, " ") : atEnd;
-      resetInput(insertPasted(withSeparator, clean, { fold: true }));
+      resetInput(insertPasted(withSeparator, clean, { fold: true, quoted: true }));
       return true;
     },
     copySelection: () => copySelectedTextRef.current(),

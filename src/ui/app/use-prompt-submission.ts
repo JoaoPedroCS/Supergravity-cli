@@ -19,7 +19,12 @@ import type { AcpClientLike } from "../App.js";
 import type { ClipboardTextWriter } from "../copy-targets.js";
 import type { NewSessionDefaults } from "../new-session.js";
 import type { PromptInputHandle, PromptSubmission } from "../PromptInput.js";
-import type { DraftSnapshot } from "../prompt-editing.js";
+import {
+  expandPastes,
+  hasLeadingQuotedSlash,
+  unfoldLeadingQuotedPaste,
+  type DraftSnapshot,
+} from "../prompt-editing.js";
 import type { ScopedPendingDraft } from "./use-prompt-wiring.js";
 import {
   formatCompactFeedback,
@@ -271,6 +276,10 @@ export function usePromptSubmission({
         setBannerError("Images can't be attached to slash commands.");
         return Promise.resolve(false);
       }
+      if (slash !== null && hasLeadingQuotedSlash(prompt.snapshot)) {
+        setBannerError(`Quoted text starts with /${slash.name} — recall to review before running`);
+        return Promise.resolve(false);
+      }
       if (slash !== null && !isAdvertisedCommand(slash.name, session.availableCommands)) {
         setBannerError(`Command /${slash.name} is no longer available in this session`);
         return Promise.resolve(false);
@@ -388,6 +397,27 @@ export function usePromptSubmission({
         setBannerError("Images can't be attached to slash commands.");
         return;
       }
+      if (slash !== null && snapshot && hasLeadingQuotedSlash(snapshot)) {
+        const expanded = unfoldLeadingQuotedPaste(snapshot);
+        if (expanded) {
+          const restoredText = expandPastes(expanded.value, expanded.pastes);
+          const restored = promptInputRef.current?.restore({
+            text: restoredText,
+            ...(attachments?.images ? { images: attachments.images } : {}),
+            snapshot: expanded,
+          });
+          if (!restored && sessionId) {
+            onRestoreDraft({
+              sessionId,
+              text: restoredText,
+              ...(attachments?.images ? { images: attachments.images } : {}),
+              snapshot: expanded,
+            });
+          }
+        }
+        setBannerError(`Quoted text starts with /${slash.name} — review the expanded command and press Enter again`);
+        return;
+      }
       if (!sessionId || !session) {
         if (slash !== null) {
           setBannerError(null);
@@ -436,6 +466,8 @@ export function usePromptSubmission({
     [
       store,
       setBannerError,
+      promptInputRef,
+      onRestoreDraft,
       buildSlashContext,
       sendPromptNow,
       promptQueue.enqueue,
