@@ -1275,6 +1275,22 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         },
       },
       {
+        name: "/diff HEAD refuses mutations and appends an editable quote without sending",
+        run: async (c) => {
+          initNotes(c.workspace);
+          const file = path.join(c.workspace, "notes.txt");
+          fs.appendFileSync(file, "extra\n");
+          const index = fs.readFileSync(path.join(c.workspace, ".git/index"));
+          await c.submit("/diff HEAD");
+          await waitForFrame(c.frame, (f) => f.includes("+ extra"));
+          await c.keys(" ", "d", "a");
+          await waitForFrame(c.frame, (f) => f.includes("@notes.txt#L2-5"));
+          expect(fs.readFileSync(path.join(c.workspace, ".git/index"))).toEqual(index);
+          expect(fs.readFileSync(file, "utf8")).toContain("extra");
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
         name: "/diff lists a modified file and opens its hunk, locally even when agy advertises diff",
         handlers: advertise("diff"),
         run: async (c) => {

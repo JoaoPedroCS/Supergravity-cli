@@ -43,10 +43,12 @@ import {
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { ContextPanel } from "../../src/ui/ContextPanel.js";
+import { buildDiffDocument, buildSplitDiffDocument } from "../../src/ui/diff-view.js";
+import { resolveModelTheme } from "../../src/ui/theme.js";
 import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import { SCROLLBAR_THUMB_CHAR, SCROLLBAR_TRACK_CHAR } from "../../src/ui/Scrollbar.js";
 import { ToolCallViewer } from "../../src/ui/ToolCallViewer.js";
-import { clampTop, PAGER_START, resolvePagerDocument, WrappedDocument } from "../../src/ui/tool-call-view.js";
+import { pageRows, clampTop, PAGER_START, resolvePagerDocument, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
@@ -4611,6 +4613,80 @@ describe("/diff overlay", () => {
       tty.stdin.write(keys);
     });
   };
+
+  it("retains wide styled changes through pager wraps and split rows", () => {
+    const theme = resolveModelTheme("", undefined, { colorMode: "truecolor" });
+    const patch: FileDiff = {
+      kind: "patch",
+      hunks: [
+        {
+          header: "@@ -1 +1 @@",
+          lines: [
+            { kind: "del", oldNo: 1, text: "let 界 = '👩‍💻'" },
+            { kind: "add", newNo: 1, text: "let 界 = '👨‍💻'" },
+          ],
+        },
+      ],
+    };
+    for (const { lines } of [
+      buildDiffDocument(patch, "code.ts", theme),
+      buildSplitDiffDocument(patch, "code.ts", theme, 35),
+    ]) {
+      const doc = new WrappedDocument(lines, 9);
+      const rows = pageRows(doc, PAGER_START, 100);
+      expect(rows.map((r) => r.text).join("")).toBe(lines.map((l) => l.text).join(""));
+      for (const row of rows) {
+        if (row.spans) expect(row.spans.map((s) => s.text).join("")).toBe(row.text);
+        expect(cellWidth(row.text)).toBeLessThanOrEqual(9);
+      }
+      expect(rows.flatMap((r) => r.spans ?? []).some((s) => s.bold)).toBe(true);
+    }
+  });
+
+  it("includes active and completed tool paths while filtering out unrelated files", async () => {
+    const entry = (name: string, active: boolean): TranscriptEntry => ({
+      id: name,
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls: [
+        {
+          name: "edit",
+          toolCallId: name,
+          title: name,
+          status: "completed",
+          locations: [],
+          ...(active
+            ? { diffPaths: ["./new.txt"] }
+            : { diffs: [{ path: "/work/repo/a.txt", oldText: null, newText: "x" }] }),
+        },
+      ],
+    });
+    const session = modelSession({
+      cwd: absPath("/work/repo"),
+      entries: [entry("old", false)],
+      activeTurn: entry("live", true),
+    });
+    const reader = readerFor({ ...REPO, files: [...FILES, { ...FILES[0]!, path: "other.txt" }] });
+    const tty = await renderTty(
+      <DiffOverlay
+        folder="/work/repo"
+        session={session}
+        columns={120}
+        maxHeightRows={20}
+        reader={reader}
+        onClose={vi.fn()}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("other.txt"));
+    await press(tty, "f");
+    await waitForFrame(
+      tty.getLastFrame,
+      (f) => f.includes("incomplete") && f.includes("a.txt") && f.includes("new.txt") && !f.includes("other.txt"),
+    );
+    await tty.unmount();
+  });
 
   it("switches split at 140, falls back at 139 and quotes the selected new range once", async () => {
     const quote = vi.fn(() => true),

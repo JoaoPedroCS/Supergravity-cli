@@ -84,7 +84,9 @@ export function DiffOverlay({
   const owner = useRef(session?.sessionId);
   const active = useRef(true);
   active.current = owner.current === session?.sessionId && (isCurrent?.() ?? true);
-  const current = () => active.current && (isCurrent?.() ?? true);
+  const guard = useRef(isCurrent);
+  guard.current = isCurrent;
+  const current = useCallback(() => active.current && (guard.current?.() ?? true), []);
   const [split, setSplit] = useState(false);
   const [filtered, setFiltered] = useState(false);
   const transitioning = useRef(false);
@@ -141,7 +143,7 @@ export function DiffOverlay({
     return () => {
       live = false;
     };
-  }, [reader, folder, generation, baseRef]);
+  }, [reader, folder, generation, baseRef, current]);
 
   const status = statusState && statusState.generation === generation ? statusState.value : null;
 
@@ -192,7 +194,7 @@ export function DiffOverlay({
     return () => {
       live = false;
     };
-  }, [reader, folder, file, status]);
+  }, [reader, folder, file, status, baseRef, current]);
 
   const singlePane = columns < SIDE_BY_SIDE_MIN_COLUMNS && maxHeightRows < CHROME_ROWS + 7;
   const focusedFile = singlePane && focus === "diff" ? file : null;
@@ -369,7 +371,7 @@ export function DiffOverlay({
       title={
         focusedFile
           ? truncateCells(
-              `${focusedFile.side} · ${displayPath(focusedFile.path)}`,
+              `${baseRef ? "Compared" : focusedFile.side} · ${displayPath(focusedFile.path)}`,
               showHints ? Math.max(1, width - 22) : width,
             )
           : baseRef
