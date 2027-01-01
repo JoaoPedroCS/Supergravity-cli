@@ -2905,6 +2905,63 @@ describe("PromptInput structured stash and Alt+S", () => {
     expect(h.submits()).toEqual([[`check ${PASTE_12}`, chipOf(`check [Image #1] ${PASTE_12}`, [PNG_A])]]);
   });
 
+  it("invalidates pending clipboard and image-path reads when Alt+S stashes, swaps, or pops a draft", async () => {
+    const clipboardResolvers: Array<{
+      resolve: (content: { kind: "text"; text: string } | { kind: "image"; image: PromptImage }) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const imageLoadResolvers: Array<(image: PromptImage | null) => void> = [];
+    const onAttachError = vi.fn();
+
+    const h = await renderInput({
+      onAttachError,
+      readClipboardContent: () =>
+        new Promise((resolve, reject) => {
+          clipboardResolvers.push({ resolve, reject });
+        }),
+      loadPastedImage: () =>
+        new Promise((resolve) => {
+          imageLoadResolvers.push(resolve);
+        }),
+    });
+
+    await h.press("draft one ", CTRL_V);
+    expect(clipboardResolvers).toHaveLength(1);
+    await h.press(ALT_S);
+    expect(h.frame()).not.toContain("draft one");
+
+    await act(async () => {
+      clipboardResolvers[0]!.resolve({ kind: "text", text: "stale clipboard" });
+    });
+    await flushMicrotasks();
+    expect(h.frame()).not.toContain("stale clipboard");
+
+    await h.press("draft two ", paste("/tmp/shot.png"));
+    expect(imageLoadResolvers).toHaveLength(1);
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("draft one");
+    expect(h.frame()).not.toContain("draft two");
+
+    await act(async () => {
+      imageLoadResolvers[0]!(PNG_A);
+    });
+    await flushMicrotasks();
+    expect(h.frame()).not.toContain("[Image #1]");
+    expect(h.frame()).not.toContain("/tmp/shot.png");
+
+    await h.press(CTRL_U, CTRL_V);
+    expect(clipboardResolvers).toHaveLength(2);
+    await h.press(ALT_S);
+    expect(h.frame()).toContain("draft two");
+
+    await act(async () => {
+      clipboardResolvers[1]!.reject(new Error("late clipboard error"));
+    });
+    await flushMicrotasks();
+    expect(onAttachError).not.toHaveBeenCalled();
+    expect(h.frame()).toContain("draft two");
+  });
+
   it("registers undo, redo, yankPop, and stashDraft in shortcuts catalog", () => {
     expect(SHORTCUTS).toHaveProperty("undo");
     expect(SHORTCUTS).toHaveProperty("redo");

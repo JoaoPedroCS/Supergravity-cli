@@ -773,6 +773,7 @@ export const PromptInput = React.memo(function PromptInput({
         handleReturn,
         copySelection: () => copySelectedTextRef.current(),
         pasteClipboard: paste.pasteClipboard,
+        invalidatePastes: paste.invalidate,
         handleShellPaste: shell.handlePaste,
         insertPastedText: paste.insertPastedText,
         onCancel,

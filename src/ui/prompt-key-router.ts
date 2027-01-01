@@ -287,6 +287,7 @@ export interface PromptKeyDispatchDeps {
   handleReturn: (current: InputState) => void;
   copySelection: () => void;
   pasteClipboard: (shellActive: boolean) => void;
+  invalidatePastes: () => void;
   handleShellPaste: (text: string) => boolean;
   insertPastedText: (text: string) => void;
   onCancel: () => void;
@@ -404,6 +405,7 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
         }
         const step = stepHistory(current, direction, deps.historyNavRef.current, entries);
         if (step) {
+          deps.invalidatePastes();
           deps.historyNavRef.current = step.nav;
           deps.commitState(step.state, false, true, "separate", step.state.literalInput);
         }
@@ -447,6 +449,7 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       if (empty && stashed === null) {
         return;
       }
+      deps.invalidatePastes();
       if (empty && stashed !== null) {
         deps.stashRef.current = null;
         const restored = restoreDraftSnapshot(stashed);
