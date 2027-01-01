@@ -143,6 +143,12 @@ export function SessionsOverlay({
   const mountedRef = useRef(true);
   const resumeAbort = useRef<AbortController | null>(null);
   const savedLoad = useRef<{ id: SessionId; controller: AbortController } | null>(null);
+  const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
+  const cancelSavedLoad = useCallback(() => {
+    savedLoad.current?.controller.abort();
+    savedLoad.current = null;
+    setLoadingTitle(null);
+  }, []);
   const listRequestSeqRef = useRef(0);
 
   const refreshPastSessions = useCallback(async () => {
@@ -179,12 +185,11 @@ export function SessionsOverlay({
     return () => {
       resumeAbort.current?.abort();
       resumeAbort.current = null;
-      savedLoad.current?.controller.abort();
-      savedLoad.current = null;
+      cancelSavedLoad();
       mountedRef.current = false;
       listRequestSeqRef.current += 1;
     };
-  }, [refreshPastSessions, focus, startup, updateResumeListState]);
+  }, [refreshPastSessions, focus, startup, updateResumeListState, cancelSavedLoad]);
 
   const loadedIds = useMemo(() => new Set(badges.map((badge) => badge.sessionId)), [badges]);
   const unloadedSessions = useMemo(
@@ -215,13 +220,10 @@ export function SessionsOverlay({
     store.refreshCheckouts(checkoutExtras);
   }, [store, checkoutFolderKey, checkoutExtras]);
 
-  const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
   const handleSelectSession = useCallback(
     (sessionId: SessionId) => {
       if (savedLoad.current?.id === sessionId) return;
-      savedLoad.current?.controller.abort();
-      savedLoad.current = null;
-      setLoadingTitle(null);
+      cancelSavedLoad();
       if (store.getSession(sessionId)) {
         store.setActiveSession(sessionId);
         onClose();
@@ -258,9 +260,9 @@ export function SessionsOverlay({
       void client
         .loadSession(sessionId, unloaded.cwd)
         .then(async () => {
-          if (!stillWanted()) return;
+          if (!stillWanted() || !store.getSession(sessionId)) return;
           const warnings = await restoreSessionSettings(client, store, sessionId, saved, abort.signal);
-          if (!stillWanted()) return;
+          if (!stillWanted() || !store.getSession(sessionId)) return;
           savedLoad.current = null;
           store.setActiveSession(sessionId);
           onClose();
@@ -273,7 +275,7 @@ export function SessionsOverlay({
           onError(`Failed to restore session: ${errorMessage(error)}`);
         });
     },
-    [store, unloadedById, client, onClose, onError, isCurrent],
+    [store, unloadedById, client, onClose, onError, isCurrent, cancelSavedLoad],
   );
 
   const [creatingNewSession, setCreatingNewSession] = useState(false);
@@ -298,6 +300,7 @@ export function SessionsOverlay({
   const effectiveTemplate = template ?? lastTemplateRef.current;
 
   const handleNewSession = useCallback(() => {
+    cancelSavedLoad();
     if (effectiveTemplate) {
       setCreatingNewSession(true);
       return;
@@ -306,7 +309,7 @@ export function SessionsOverlay({
     void createAndActivateSession(client, store, launchFolder, newSessionDefaults, onError).catch((error) => {
       onError(`Failed to create session: ${errorMessage(error)}`);
     });
-  }, [effectiveTemplate, client, store, launchFolder, newSessionDefaults, onClose, onError]);
+  }, [cancelSavedLoad, effectiveTemplate, client, store, launchFolder, newSessionDefaults, onClose, onError]);
 
   const agentsDraft = useAgentsDraft({
     client,
@@ -498,8 +501,7 @@ export function SessionsOverlay({
     const owner = store.getActiveSessionId();
     const unsubscribe = store.subscribeActive(() => {
       if (store.getActiveSessionId() === owner) return;
-      savedLoad.current?.controller.abort();
-      savedLoad.current = null;
+      cancelSavedLoad();
       if (resumeAbort.current) {
         resumeAbort.current.abort();
         resumeAbort.current = null;
@@ -507,7 +509,7 @@ export function SessionsOverlay({
       }
     });
     return unsubscribe;
-  }, [store, isCurrent, onClose]);
+  }, [store, isCurrent, onClose, cancelSavedLoad]);
   const handleResumeSession = (sessionId: SessionId, cwd: AbsolutePath) => {
     if (resumeAbort.current || isCurrent?.() === false) return;
     const abort = new AbortController();
@@ -555,6 +557,7 @@ export function SessionsOverlay({
 
   const handleCloseSession = useCallback(
     (sessionId: SessionId) => {
+      if (savedLoad.current?.id === sessionId) cancelSavedLoad();
       onRemovePersistedSession?.(sessionId);
       if (!store.getSession(sessionId)) {
         return;
@@ -567,7 +570,7 @@ export function SessionsOverlay({
         onError(`Failed to close session: ${errorMessage(error)}`);
       });
     },
-    [client, store, onError, onRemovePersistedSession],
+    [client, store, onError, onRemovePersistedSession, cancelSavedLoad],
   );
 
   if (focus === "resume") {
@@ -672,7 +675,7 @@ export function SessionsOverlay({
       sessionPreviews={sessionPreviews}
       defaultSessionPreview={defaultSessionPreview}
       onClose={() => {
-        savedLoad.current?.controller.abort();
+        cancelSavedLoad();
         onClose();
       }}
     />

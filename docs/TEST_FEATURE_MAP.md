@@ -261,6 +261,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Close with 2×`Ctrl+X` in 2 s (never deletes history) → SW "Ctrl+X cancels first"; SW "asks to close an idle session"; A "retries closing a session with double Ctrl+X"
 - `↑ N more · ↓ M more` → SW "shows how many sessions are above and below"
 - Shared checkouts: branch, active-only `⚠ shared`, header warning, `sharedCheckoutWarning` toggle, bounded git lookups → SW "Agents rows that share a checkout"; WU "readCheckout"; SS "checkout lookups"
+- New session and closing a pending row cancel saved settings and activation during load or model selection → SW "cancels saved restore"
 - Full scenario → SW "Agents view scenario"
 
 ## 14. Orchestrator (owner: P)
