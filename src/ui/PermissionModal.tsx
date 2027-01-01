@@ -119,6 +119,9 @@ export function PermissionModal({
   usePaste(() => {});
 
   useInput((input, key) => {
+    if (key.eventType === "release") {
+      return;
+    }
     if (scrollDetails(key)) {
       return;
     }

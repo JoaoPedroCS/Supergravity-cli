@@ -47,6 +47,9 @@ export function CopyPicker({ targets, maxHeightRows, onSelect, onClose }: CopyPi
   usePaste(() => {});
 
   useInput((input, key) => {
+    if (key.eventType === "release") {
+      return;
+    }
     const digitOffset = parseHotkeyDigit(input, key);
     if (digitOffset !== null) {
       const windowStart = nav.currentWindowStart();

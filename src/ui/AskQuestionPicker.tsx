@@ -194,7 +194,7 @@ function AskQuestionStep({
       return;
     }
 
-    if (focused === otherIndex && !key.ctrl && !key.meta && otherInput.insertText(input)) {
+    if (focused === otherIndex && !key.ctrl && !key.meta && !key.super && !key.hyper && otherInput.insertText(input)) {
       setIsEditingOther(true);
     }
   };
@@ -206,6 +206,9 @@ function AskQuestionStep({
   });
 
   useInput((input, key) => {
+    if (key.eventType === "release") {
+      return;
+    }
     const typed = splitTrailingEnter(input);
     if (typed !== null) edit(typed, key, false);
     else if (!key.return && !/^[\r\n]+$/.test(input)) return edit(input, key, true);

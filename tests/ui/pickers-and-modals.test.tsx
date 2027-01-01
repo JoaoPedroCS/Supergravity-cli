@@ -753,7 +753,17 @@ describe("PermissionModal", () => {
     vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS - 1);
     await view.run("2", { quiet: true });
     vi.advanceTimersByTime(PERMISSION_ENTER_GUARD_MS);
-    await view.run("9", "12", "\u001b2", "\u001b[200~1\u001b[201~", { quiet: true });
+    await view.run(
+      "9",
+      "12",
+      "\u001b2",
+      "\u001b[200~1\u001b[201~",
+      "\u001b[49;1:3u",
+      "\u001b[49;1:2u",
+      "\u001b[49;9u",
+      "\u001b[49;17u",
+      { quiet: true },
+    );
     await view.run("3");
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenLastCalledWith("reject_once", expect.objectContaining({ requestId: "req-digit-1" }));
@@ -1099,7 +1109,18 @@ describe("AskQuestionPicker", () => {
       quiet: true,
     });
     vi.advanceTimersByTime(ASK_QUESTION_ENTER_GUARD_MS);
-    await view.run("9", "12", "\u001b1", "\u001b[200~1\u001b[201~", { sees: ["1. [ ] Alpha"], quiet: true });
+    for (const ignored of [
+      "9",
+      "12",
+      "\u001b1",
+      "\u001b[200~1\u001b[201~",
+      "\u001b[49;1:3u",
+      "\u001b[49;1:2u",
+      "\u001b[49;9u",
+      "\u001b[49;17u",
+    ]) {
+      await view.run(ignored, { sees: ["1. [ ] Alpha"], quiet: true });
+    }
     await view.run("1", { sees: ["1. [x] Alpha"], quiet: true });
     await view.run("1", { sees: ["1. [ ] Alpha"], quiet: true });
     await view.run("2", { sees: ["2. [x] Beta"], quiet: true });
@@ -4204,6 +4225,10 @@ describe("CopyPicker labels", () => {
       "12",
       "\u001b1",
       "\u001b[200~1\u001b[201~",
+      "\u001b[49;1:3u",
+      "\u001b[49;1:2u",
+      "\u001b[49;9u",
+      "\u001b[49;17u",
       { quiet: true },
     );
     await view.run(DOWN, DOWN, DOWN, { sees: ["1. Reply 2", "3. Reply 4"] });
