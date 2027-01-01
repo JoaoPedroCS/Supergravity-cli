@@ -5213,8 +5213,10 @@ describe("pager scrollbars in ToolCallViewer and DiffOverlay", () => {
 
     await act(async () => {
       viewer.stdin.write("q");
+      viewer.stdin.write("a");
     });
-    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onQuote).toHaveBeenCalledTimes(1);
 
     await viewer.unmount();
   });

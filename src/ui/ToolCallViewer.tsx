@@ -102,14 +102,20 @@ export function ToolCallViewer({
 
   usePaste(() => {});
 
+  const closed = useRef(false);
+  const close = () => {
+    closed.current = true;
+    onClose();
+  };
   useInput((input, key) => {
+    if (closed.current) return;
     if (key.eventType === "release" || key.super || key.hyper) {
       return;
     }
     const isUnmodifiedPress =
       !key.ctrl && !key.meta && !key.shift && (key.eventType === undefined || key.eventType === "press");
     if (isUnmodifiedPress && (key.escape || input === "q")) {
-      onClose();
+      close();
       return;
     }
     if (!resolved || indexRef.current === undefined) return;
@@ -150,7 +156,7 @@ export function ToolCallViewer({
           toolCallId: active.toolCall.toolCallId,
         });
         if (quoted) {
-          onClose();
+          close();
         }
       }
       return;

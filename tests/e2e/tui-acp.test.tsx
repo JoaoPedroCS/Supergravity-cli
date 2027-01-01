@@ -6226,11 +6226,23 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         () => instance.lastFrame() ?? "",
         (f) => f.includes("call 1/1 · completed") && f.includes("quoted-line-1"),
       );
-      await writeKeys(instance, ["a"]);
+      await writeKeys(instance, ["\u001b[113u\u001b[97u"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => !f.includes("call 1/1"),
+      );
+      expect(instance.lastFrame()).not.toContain("[Pasted ");
+      await typeAndSubmit(instance, "/view");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("call 1/1"),
+      );
+      await writeKeys(instance, ["\u001b[97u\u001b[97u"]);
       await waitForFrame(
         () => instance.lastFrame() ?? "",
         (f) => f.includes("[Pasted "),
       );
+      expect(instance.lastFrame()?.match(/\[Pasted /g)).toHaveLength(1);
 
       await writeKeys(instance, ["\u001b2"]);
       await waitForFrame(
