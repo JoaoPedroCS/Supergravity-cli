@@ -2228,6 +2228,10 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     expect(longQueryText).toContain("(2/5)");
     expect(cellWidth(longQueryText)).toBeLessThanOrEqual(34);
 
+    const compact = formatHistorySearchLine("abc", "abcdef", 1, 10, 24, 1);
+    expect(compact.head).toContain("abc");
+    expect(compact.headAtCursor).toBe("b");
+
     const noMatch = formatHistorySearchLine("q".repeat(50), null, 0, 0, 24);
     const noMatchText = `${noMatch.head}${noMatch.before}${noMatch.matched}${noMatch.after}`;
     expect(noMatchText).toContain("(no match)");

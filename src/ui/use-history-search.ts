@@ -252,9 +252,10 @@ export function formatHistorySearchLine(
   }
 
   const remaining = innerWidth - suffixWidth;
-  const leadWidth = cellWidth(HEAD_LEAD);
+  const lead = remaining >= cellWidth(HEAD_LEAD + HEAD_TAIL) + 4 ? HEAD_LEAD : "R `";
+  const leadWidth = cellWidth(lead);
   const tailWidth = cellWidth(HEAD_TAIL);
-  const fullHead = `${HEAD_LEAD}${query}${HEAD_TAIL}`;
+  const fullHead = `${lead}${query}${HEAD_TAIL}`;
 
   let head = "";
   let headBeforeCursor = "";
@@ -266,25 +267,25 @@ export function formatHistorySearchLine(
     head = fullHead;
     const parts = splitSingleLineCursor(query, queryCursor);
     if (parts.atEnd) {
-      headBeforeCursor = `${HEAD_LEAD}${query}`;
+      headBeforeCursor = `${lead}${query}`;
       headAtCursor = "`";
       headAfterCursor = ": ";
     } else {
-      headBeforeCursor = `${HEAD_LEAD}${parts.before}`;
+      headBeforeCursor = `${lead}${parts.before}`;
       headAtCursor = parts.atCursor;
       headAfterCursor = `${parts.after}${HEAD_TAIL}`;
     }
     previewBudget = remaining - cellWidth(fullHead);
   } else if (leadWidth + tailWidth < remaining) {
     const fitted = fitQueryForWidth(query, queryCursor, remaining - leadWidth - tailWidth);
-    head = `${HEAD_LEAD}${fitted.shown}${HEAD_TAIL}`;
+    head = `${lead}${fitted.shown}${HEAD_TAIL}`;
     const parts = splitSingleLineCursor(fitted.shown, fitted.cursor);
     if (parts.atEnd) {
-      headBeforeCursor = `${HEAD_LEAD}${fitted.shown}`;
+      headBeforeCursor = `${lead}${fitted.shown}`;
       headAtCursor = "`";
       headAfterCursor = ": ";
     } else {
-      headBeforeCursor = `${HEAD_LEAD}${parts.before}`;
+      headBeforeCursor = `${lead}${parts.before}`;
       headAtCursor = parts.atCursor;
       headAfterCursor = `${parts.after}${HEAD_TAIL}`;
     }
