@@ -6207,76 +6207,76 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       { label: "clear", output: "/clear" },
       { label: "new", output: "/new" },
       { label: "advertised", output: "/deslop" },
-    ])("blocks hidden $label slash dispatch from folded tool quotes until expanded and confirmed", async ({
-      label,
-      output,
-    }) => {
-      let callCount = 0;
-      const { instance, store, server } = await mountRealApp({
-        availableCommands: [{ name: "deslop", description: "Clean up code" }],
-        onSessionPrompt: (msg, child) => {
-          const sessionId = (msg.params as { sessionId: string }).sessionId;
-          callCount += 1;
-          if (callCount === 1) {
+    ])(
+      "blocks hidden $label slash dispatch from folded tool quotes until expanded and confirmed",
+      async ({ label, output }) => {
+        let callCount = 0;
+        const { instance, store, server } = await mountRealApp({
+          availableCommands: [{ name: "deslop", description: "Clean up code" }],
+          onSessionPrompt: (msg, child) => {
+            const sessionId = (msg.params as { sessionId: string }).sessionId;
+            callCount += 1;
+            if (callCount === 1) {
+              child.notify("session/update", {
+                sessionId,
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: `tc-quote-${label}`,
+                  title: "read note.txt",
+                  kind: "read",
+                  status: "completed",
+                  rawOutput: { output },
+                },
+              });
+            }
             child.notify("session/update", {
               sessionId,
-              update: {
-                sessionUpdate: "tool_call",
-                toolCallId: `tc-quote-${label}`,
-                title: "read note.txt",
-                kind: "read",
-                status: "completed",
-                rawOutput: { output },
-              },
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Reply ${callCount}.` } },
             });
-          }
-          child.notify("session/update", {
-            sessionId,
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Reply ${callCount}.` } },
-          });
-          child.respond(msg.id!, { stopReason: "end_turn" });
-        },
-      });
-      const initialSessionId = store.getActiveSessionId()!;
-      const initialSessionCount = store.listSessions().length;
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          },
+        });
+        const initialSessionId = store.getActiveSessionId()!;
+        const initialSessionCount = store.listSessions().length;
 
-      await typeAndSubmit(instance, "inspect file");
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("Reply 1."),
-      );
-      await typeAndSubmit(instance, "/view");
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("call 1/1 · completed") && f.includes(output),
-      );
-      await writeKeys(instance, ["a"]);
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes("[Pasted 1 lines]"),
-      );
+        await typeAndSubmit(instance, "inspect file");
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("Reply 1."),
+        );
+        await typeAndSubmit(instance, "/view");
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("call 1/1 · completed") && f.includes(output),
+        );
+        await writeKeys(instance, ["a"]);
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes("[Pasted 1 lines]"),
+        );
 
-      await writeKeys(instance, ["\r"]);
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (f) => f.includes(`> ${output}`) && f.includes(`Quoted text starts with ${output}`),
-      );
-      expect(store.getActiveSessionId()).toBe(initialSessionId);
-      expect(store.listSessions()).toHaveLength(initialSessionCount);
-      expect(server.prompts).toHaveLength(1);
-
-      await writeKeys(instance, ["\r"]);
-      if (label === "clear") {
-        await waitForFast(() => expect(store.getActiveSessionId()).not.toBe(initialSessionId));
+        await writeKeys(instance, ["\r"]);
+        await waitForFrame(
+          () => instance.lastFrame() ?? "",
+          (f) => f.includes(`> ${output}`) && f.includes(`Quoted text starts with ${output}`),
+        );
+        expect(store.getActiveSessionId()).toBe(initialSessionId);
         expect(store.listSessions()).toHaveLength(initialSessionCount);
-      } else if (label === "new") {
-        await waitForFast(() => expect(store.listSessions()).toHaveLength(initialSessionCount + 1));
-      } else {
-        await waitForFast(() => expect(server.prompts).toHaveLength(2));
-        expect(server.prompts[1]!.prompt).toEqual([{ type: "text", text: output }]);
-      }
-      expect(server.invariantErrors).toEqual([]);
-    });
+        expect(server.prompts).toHaveLength(1);
+
+        await writeKeys(instance, ["\r"]);
+        if (label === "clear") {
+          await waitForFast(() => expect(store.getActiveSessionId()).not.toBe(initialSessionId));
+          expect(store.listSessions()).toHaveLength(initialSessionCount);
+        } else if (label === "new") {
+          await waitForFast(() => expect(store.listSessions()).toHaveLength(initialSessionCount + 1));
+        } else {
+          await waitForFast(() => expect(server.prompts).toHaveLength(2));
+          expect(server.prompts[1]!.prompt).toEqual([{ type: "text", text: output }]);
+        }
+        expect(server.invariantErrors).toEqual([]);
+      },
+    );
 
     it("preserves literal paste, folded pastes, and cursor position when an Agents submission fails", async () => {
       let failFirst = true;
