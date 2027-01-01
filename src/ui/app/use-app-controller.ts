@@ -187,6 +187,8 @@ export function useAppController(props: AppProps) {
   const localCommandsRef = useRef<{ isRunning: (id: SessionId | null) => boolean }>({
     isRunning: () => false,
   });
+  const readQueueRef = useRef<(sessionId: SessionId) => readonly QueuedPrompt[]>(() => EMPTY_QUEUE);
+  const queueConsumedKeyRef = useRef(false);
 
   const readLiveFacts = useCallback((): InteractionFacts => {
     const liveSession = store.getActiveSession();
@@ -203,6 +205,7 @@ export function useAppController(props: AppProps) {
       isTurnRunning: liveSession !== null && isSessionTurnRunning(liveSession.status),
       hasActiveBackgroundTasks: sessionHasActiveBackgroundTasks(liveSession),
       hasRunningLocalCommand: localCommandsRef.current.isRunning(liveSessionId),
+      activeQueueLength: liveSessionId !== null ? readQueueRef.current(liveSessionId).length : 0,
       mouseEnabled,
       chordKeys: liveSessionId !== null,
     };
@@ -250,6 +253,13 @@ export function useAppController(props: AppProps) {
 
   const { columns, rows } = useTerminalSize();
 
+  const handleFocusQueueDispatch = useCallback(() => {
+    dispatch({ kind: "focus_queue" });
+  }, [dispatch]);
+  const handleBlurQueueDispatch = useCallback(() => {
+    dispatch({ kind: "blur_queue" });
+  }, [dispatch]);
+
   const promptCtrl = usePromptController({
     store,
     client,
@@ -288,11 +298,20 @@ export function useAppController(props: AppProps) {
     updateConfig: config.updateConfig,
     showStatusNotice,
     handleOpenSwitcher,
+    onFocusQueue: handleFocusQueueDispatch,
+    onBlurQueue: handleBlurQueueDispatch,
     onRemovePersistedSession: openSessions.removePersistedSession,
   });
 
   localCommandsRef.current = promptCtrl.localCommands;
+  readQueueRef.current = promptCtrl.submission.readQueue;
   const activeQueue = (activeSessionId && promptCtrl.submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
+  const queueFocused =
+    activeSessionId !== null &&
+    interactionState.queueSessionId === activeSessionId &&
+    activeQueue.length > 0 &&
+    !hasOverlay &&
+    !searchActive;
 
   const permissionDetailLines = useMemo(
     () =>
@@ -329,6 +348,7 @@ export function useAppController(props: AppProps) {
     searching: searchActive,
     activity,
     activeQueueLength: activeQueue.length,
+    queueFocused,
   });
 
   tooSmallRef.current = layout.tooSmall;
@@ -342,6 +362,7 @@ export function useAppController(props: AppProps) {
     isTurnRunning,
     hasActiveBackgroundTasks,
     hasRunningLocalCommand: promptCtrl.localCommands.isRunning(activeSessionId),
+    activeQueueLength: activeQueue.length,
     mouseEnabled,
     chordKeys: activeSessionId !== null,
   };
@@ -389,7 +410,7 @@ export function useAppController(props: AppProps) {
     },
   });
 
-  const reconcileKey = `${activeSessionId ?? ""}\0${pendingPermissionRequestId ?? ""}\0${pendingAskQuestionId ?? ""}\0${activeTurnId ?? ""}\0${layout.tooSmall ? "1" : "0"}\0${isTurnRunning ? "1" : "0"}`;
+  const reconcileKey = `${activeSessionId ?? ""}\0${pendingPermissionRequestId ?? ""}\0${pendingAskQuestionId ?? ""}\0${activeTurnId ?? ""}\0${layout.tooSmall ? "1" : "0"}\0${isTurnRunning ? "1" : "0"}\0${activeQueue.length > 0 ? "1" : "0"}`;
   const lastReconcileKeyRef = useRef(reconcileKey);
   useEffect(() => {
     if (lastReconcileKeyRef.current === reconcileKey) {
@@ -400,8 +421,23 @@ export function useAppController(props: AppProps) {
   }, [reconcileKey, dispatch]);
 
   const readCanHandlePromptInput = useCallback(() => canPromptHandleInput(readOwner()), [readOwner]);
+  const readCanHandleQueueInput = useCallback(() => readOwner() === "queue", [readOwner]);
+  const readLiveActiveQueue = useCallback((): readonly QueuedPrompt[] => {
+    const id = store.getActiveSessionId();
+    return id ? readQueueRef.current(id) : EMPTY_QUEUE;
+  }, [store]);
+  const markQueueKeyConsumed = useCallback(() => {
+    queueConsumedKeyRef.current = true;
+    queueMicrotask(() => {
+      queueConsumedKeyRef.current = false;
+    });
+  }, []);
   const readIsTurnRunning = useCallback(() => readLiveFacts().isTurnRunning, [readLiveFacts]);
   const consumeSearchKey = useCallback((): boolean => {
+    if (queueConsumedKeyRef.current) {
+      queueConsumedKeyRef.current = false;
+      return true;
+    }
     if (!searchConsumedKeyRef.current) {
       return false;
     }
@@ -598,6 +634,17 @@ export function useAppController(props: AppProps) {
       onForceSend: promptCtrl.submission.handleForceSend,
       onSubmitEmpty: promptCtrl.submission.handleSubmitEmpty,
       onRecallQueued: promptCtrl.submission.handleRecallQueued,
+      onFocusQueue: promptCtrl.submission.handleFocusQueue,
+      onBlurQueue: handleBlurQueueDispatch,
+      readCanHandleQueueInput,
+      readLiveActiveQueue,
+      markQueueKeyConsumed,
+      onQueueEdit: promptCtrl.submission.handleQueueEdit,
+      onQueueRemove: promptCtrl.submission.handleQueueRemove,
+      onQueueMove: promptCtrl.submission.handleQueueMove,
+      onQueueTogglePause: promptCtrl.submission.handleQueueTogglePause,
+      onQueueForceSend: promptCtrl.submission.handleQueueForceSend,
+      onQueueClear: promptCtrl.submission.handleQueueClear,
       showStatusNotice,
       handleCopySelection: promptCtrl.promptWiring.handleCopySelection,
       readOwner,
@@ -637,6 +684,17 @@ export function useAppController(props: AppProps) {
       promptCtrl.submission.handleForceSend,
       promptCtrl.submission.handleSubmitEmpty,
       promptCtrl.submission.handleRecallQueued,
+      promptCtrl.submission.handleFocusQueue,
+      handleBlurQueueDispatch,
+      readCanHandleQueueInput,
+      readLiveActiveQueue,
+      markQueueKeyConsumed,
+      promptCtrl.submission.handleQueueEdit,
+      promptCtrl.submission.handleQueueRemove,
+      promptCtrl.submission.handleQueueMove,
+      promptCtrl.submission.handleQueueTogglePause,
+      promptCtrl.submission.handleQueueForceSend,
+      promptCtrl.submission.handleQueueClear,
       showStatusNotice,
       promptCtrl.promptWiring.handleCopySelection,
       readOwner,

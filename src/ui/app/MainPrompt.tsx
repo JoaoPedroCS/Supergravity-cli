@@ -46,6 +46,7 @@ export interface MainPromptProps {
   onForceSend?: (text: string, attachments?: PromptAttachments) => void;
   onSubmitEmpty?: () => void;
   onRecallQueued?: () => boolean;
+  onFocusQueue?: () => boolean;
   onCycleMode?: () => void;
   chordKeys?: boolean;
   turnKey?: string | null;
@@ -71,6 +72,7 @@ export function MainPrompt({
   onForceSend,
   onSubmitEmpty,
   onRecallQueued,
+  onFocusQueue,
   onCycleMode,
   chordKeys,
   turnKey,
@@ -109,6 +111,7 @@ export function MainPrompt({
       {...(onForceSend ? { onForceSend } : {})}
       {...(onSubmitEmpty ? { onSubmitEmpty } : {})}
       {...(onRecallQueued ? { onRecallQueued } : {})}
+      {...(onFocusQueue ? { onFocusQueue } : {})}
       onCancel={shared.onCancel}
       onOpenSwitcher={shared.onOpenSwitcher}
       onOpenHelp={shared.onOpenHelp}

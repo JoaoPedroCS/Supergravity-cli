@@ -1,17 +1,20 @@
-import React from "react";
-import { Box, Text } from "ink";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Box, Text, useInput, useStdin } from "ink";
 import { useShowHints } from "./hint-preference.js";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
 import { KeyHints, fitKeyHints } from "./KeyHints.js";
+import { isCtrlEnterSequence, isEnterReleaseSequence } from "./prompt-keys.js";
+import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTheme } from "./theme.js";
 import { cellWidth, useTerminalSize } from "./text-layout.js";
 import { shortcutHints } from "./shortcuts.js";
 
 const MAX_VISIBLE_QUEUED = 3;
 
-export function queuedPromptRows(count: number): number {
+export function queuedPromptRows(count: number, options?: { focused?: boolean }): number {
   if (count <= 0) return 0;
-  return 1 + Math.min(count, MAX_VISIBLE_QUEUED) + (count > MAX_VISIBLE_QUEUED ? 1 : 0);
+  const focused = typeof options === "object" && options !== null && options.focused === true;
+  return 1 + Math.min(count, MAX_VISIBLE_QUEUED) + (count > MAX_VISIBLE_QUEUED ? 1 : 0) + (focused ? 1 : 0);
 }
 
 function firstLine(prompt: QueuedPrompt): string {
@@ -21,53 +24,313 @@ function firstLine(prompt: QueuedPrompt): string {
   return lines.length > 1 ? `${head} …` : head;
 }
 
+function resolveSelectedIndex(
+  items: readonly QueuedPrompt[],
+  trackedItem: QueuedPrompt | null,
+  fallbackIndex: number,
+): number {
+  if (items.length === 0) return 0;
+  if (trackedItem !== null) {
+    const byRef = items.indexOf(trackedItem);
+    if (byRef !== -1) return byRef;
+    if (trackedItem.id !== undefined) {
+      const byId = items.findIndex((item) => item.id === trackedItem.id);
+      if (byId !== -1) return byId;
+    }
+  }
+  return Math.max(0, Math.min(fallbackIndex, items.length - 1));
+}
+
+export interface QueuedPromptsProps {
+  prompts: readonly QueuedPrompt[];
+  paused: boolean;
+  maxRows: number;
+  focused?: boolean;
+  readCanHandleInput?: () => boolean;
+  readLiveQueue?: () => readonly QueuedPrompt[];
+  onKeyConsumed?: () => void;
+  onEdit?: (index: number, item: QueuedPrompt) => void;
+  onRemove?: (index: number, item: QueuedPrompt) => void;
+  onMove?: (from: number, to: number, item: QueuedPrompt) => void;
+  onTogglePause?: () => void;
+  onForceSend?: (index: number, item: QueuedPrompt) => void;
+  onClear?: () => void;
+  onBlur?: () => void;
+}
+
 export const QueuedPrompts = React.memo(function QueuedPrompts({
   prompts,
   paused,
   maxRows,
-}: {
-  prompts: readonly QueuedPrompt[];
-  paused: boolean;
-  maxRows: number;
-}): React.JSX.Element | null {
-  const { semantic } = useTheme();
+  focused = false,
+  readCanHandleInput,
+  readLiveQueue,
+  onKeyConsumed,
+  onEdit,
+  onRemove,
+  onMove,
+  onTogglePause,
+  onForceSend,
+  onClear,
+  onBlur,
+}: QueuedPromptsProps): React.JSX.Element | null {
+  const { accent, semantic } = useTheme();
   const { columns } = useTerminalSize();
+  const { stdin } = useStdin();
   const routineHints = useShowHints();
+
+  const [selectedIndex, setSelectedIndex] = useState(() => Math.max(0, prompts.length - 1));
+  const selectedIndexRef = useRef(selectedIndex);
+  const selectedItemRef = useRef<QueuedPrompt | null>(prompts.at(-1) ?? null);
+  const wasFocusedRef = useRef(false);
+  const windowStartRef = useRef(0);
+
+  const readLiveQueueRef = useRef(readLiveQueue);
+  readLiveQueueRef.current = readLiveQueue;
+  const readCanHandleRef = useRef(readCanHandleInput);
+  readCanHandleRef.current = readCanHandleInput;
+  const promptsRef = useRef(prompts);
+  promptsRef.current = prompts;
+
+  const syncSelection = (live: readonly QueuedPrompt[]): number => {
+    if (!wasFocusedRef.current) {
+      wasFocusedRef.current = true;
+      const newest = Math.max(0, live.length - 1);
+      selectedIndexRef.current = newest;
+      selectedItemRef.current = live[newest] ?? null;
+      return newest;
+    }
+    const resolved = resolveSelectedIndex(live, selectedItemRef.current, selectedIndexRef.current);
+    selectedIndexRef.current = resolved;
+    selectedItemRef.current = live[resolved] ?? null;
+    return resolved;
+  };
+
+  useLayoutEffect(() => {
+    if (focused && !wasFocusedRef.current) {
+      const live = readLiveQueueRef.current ? readLiveQueueRef.current() : prompts;
+      const newest = Math.max(0, live.length - 1);
+      selectedIndexRef.current = newest;
+      selectedItemRef.current = live[newest] ?? null;
+      setSelectedIndex(newest);
+      wasFocusedRef.current = true;
+    } else if (focused) {
+      const resolved = resolveSelectedIndex(prompts, selectedItemRef.current, selectedIndexRef.current);
+      selectedIndexRef.current = resolved;
+      selectedItemRef.current = prompts[resolved] ?? null;
+      if (resolved !== selectedIndex) {
+        setSelectedIndex(resolved);
+      }
+    } else {
+      wasFocusedRef.current = false;
+    }
+  }, [focused, prompts, selectedIndex]);
+
+  const forceSendSelectedRef = useRef<() => void>(() => {});
+  forceSendSelectedRef.current = () => {
+    const live = readLiveQueueRef.current ? readLiveQueueRef.current() : promptsRef.current;
+    if (live.length === 0) {
+      wasFocusedRef.current = false;
+      onBlur?.();
+      return;
+    }
+    const idx = syncSelection(live);
+    const item = live[idx];
+    if (!item) return;
+    wasFocusedRef.current = false;
+    onKeyConsumed?.();
+    onForceSend?.(idx, item);
+  };
+
+  useEffect(() => {
+    if (!stdin) return undefined;
+    const onData = (raw: Buffer | string) => {
+      if (readCanHandleRef.current ? !readCanHandleRef.current() : !focused) {
+        return;
+      }
+      const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
+      if (!chunk.includes("\u001b[200~") && chunk.includes("\u001b[27;5;13~")) {
+        forceSendSelectedRef.current();
+      }
+    };
+    stdin.on("data", onData);
+    return () => {
+      stdin.off("data", onData);
+    };
+  }, [stdin, focused]);
+
+  useInput(
+    (input, key) => {
+      if (readCanHandleRef.current ? !readCanHandleRef.current() : !focused) {
+        return;
+      }
+      if (key.eventType === "release" || isEnterReleaseSequence(input)) {
+        return;
+      }
+      const live = readLiveQueueRef.current ? readLiveQueueRef.current() : promptsRef.current;
+      if (live.length === 0) {
+        wasFocusedRef.current = false;
+        onKeyConsumed?.();
+        onBlur?.();
+        return;
+      }
+      const currentIdx = syncSelection(live);
+      const currentItem = live[currentIdx]!;
+
+      if (key.escape) {
+        wasFocusedRef.current = false;
+        onKeyConsumed?.();
+        onBlur?.();
+        return;
+      }
+
+      if ((key.return && key.ctrl && !key.shift && !key.meta) || isCtrlEnterSequence(input)) {
+        wasFocusedRef.current = false;
+        onKeyConsumed?.();
+        onForceSend?.(currentIdx, currentItem);
+        return;
+      }
+
+      if (key.upArrow || key.downArrow) {
+        const delta = key.upArrow ? -1 : 1;
+        const target = Math.max(0, Math.min(live.length - 1, currentIdx + delta));
+        onKeyConsumed?.();
+        if (key.shift) {
+          if (target !== currentIdx) {
+            selectedIndexRef.current = target;
+            selectedItemRef.current = currentItem;
+            setSelectedIndex(target);
+            onMove?.(currentIdx, target, currentItem);
+          }
+        } else {
+          selectedIndexRef.current = target;
+          selectedItemRef.current = live[target] ?? null;
+          setSelectedIndex(target);
+        }
+        return;
+      }
+
+      if (
+        (key.return && !key.ctrl && !key.shift && !key.meta) ||
+        (!key.ctrl && !key.meta && !key.shift && input === "e")
+      ) {
+        wasFocusedRef.current = false;
+        onKeyConsumed?.();
+        onEdit?.(currentIdx, currentItem);
+        return;
+      }
+
+      if ((!key.ctrl && !key.meta && !key.shift && input === "d") || key.delete) {
+        onKeyConsumed?.();
+        const nextIndex = Math.max(0, Math.min(currentIdx, live.length - 2));
+        selectedIndexRef.current = nextIndex;
+        selectedItemRef.current = live[currentIdx + 1] ?? live[currentIdx - 1] ?? null;
+        setSelectedIndex(nextIndex);
+        onRemove?.(currentIdx, currentItem);
+        return;
+      }
+
+      if (!key.ctrl && !key.meta && !key.shift && input === "p") {
+        onKeyConsumed?.();
+        onTogglePause?.();
+        return;
+      }
+
+      if (!key.ctrl && !key.meta && !key.shift && input === "c") {
+        wasFocusedRef.current = false;
+        onKeyConsumed?.();
+        onClear?.();
+        return;
+      }
+    },
+    { isActive: readCanHandleInput !== undefined || focused },
+  );
+
   if (prompts.length === 0 || maxRows < 1) return null;
+
+  const activeSelected = focused ? resolveSelectedIndex(prompts, selectedItemRef.current, selectedIndex) : 0;
   const head = paused ? `⏸ ${prompts.length} queued · paused` : `⏳ ${prompts.length} queued`;
-  const hints = !routineHints
+  const unfocusedHints = !routineHints
     ? paused
       ? []
       : shortcutHints("cancelTurn")
     : paused
       ? shortcutHints("resumeQueue", "recallQueued")
       : shortcutHints("recallQueued", "forceSend", "cancelTurn");
+  const focusedHints = shortcutHints(
+    "queueNavigate",
+    "queueEdit",
+    "queueDelete",
+    "queueReorder",
+    "queuePause",
+    "queueForceSend",
+    "queueClear",
+    "queueExit",
+  );
   const hintBudget = Math.max(0, columns - 2 - cellWidth(head) - 3);
-  const showHints = fitKeyHints(hints, hintBudget).length > 0;
-  const visible = Math.min(prompts.length, MAX_VISIBLE_QUEUED, maxRows - 1);
-  const hidden = prompts.length - visible;
-  const showOverflow = hidden > 0 && maxRows - 1 > visible;
+  const showUnfocusedHints = !focused && fitKeyHints(unfocusedHints, hintBudget).length > 0;
+  const showFocusedHintRow = focused && maxRows >= 3;
+  const reservedRows = 1 + (showFocusedHintRow ? 1 : 0);
+  const rowsForItemsAndOverflow = Math.max(0, maxRows - reservedRows);
+  const needsOverflow = prompts.length > MAX_VISIBLE_QUEUED && rowsForItemsAndOverflow > MAX_VISIBLE_QUEUED;
+  const visible = Math.min(
+    prompts.length,
+    MAX_VISIBLE_QUEUED,
+    Math.max(0, rowsForItemsAndOverflow - (needsOverflow ? 1 : 0)),
+  );
+  const windowStart = focused
+    ? adjustScrollWindow(windowStartRef.current, activeSelected, prompts.length, Math.max(1, visible))
+    : 0;
+  windowStartRef.current = windowStart;
+  const visibleSlice = prompts.slice(windowStart, windowStart + visible);
+  const above = windowStart;
+  const below = Math.max(0, prompts.length - (windowStart + visible));
+  const showOverflow = (above > 0 || below > 0) && rowsForItemsAndOverflow > visible;
+
+  const overflowText = focused
+    ? [above > 0 ? `↑ ${above} more` : "", below > 0 ? `↓ ${below} more` : ""].filter(Boolean).join(" · ")
+    : `+${prompts.length - visible} more`;
+
   return (
     <Box flexDirection="column" flexShrink={0} paddingX={1}>
       <Text wrap="truncate-end">
-        <Text color={paused ? semantic.statusWarning : undefined} dimColor={!paused}>
+        <Text
+          color={focused ? accent : paused ? semantic.statusWarning : undefined}
+          bold={focused}
+          dimColor={!focused && !paused}
+        >
           {head}
         </Text>
-        {showHints ? (
+        {showUnfocusedHints ? (
           <>
             <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
               {" · "}
             </Text>
-            <KeyHints hints={hints} maxWidth={hintBudget} />
+            <KeyHints hints={unfocusedHints} maxWidth={hintBudget} />
           </>
         ) : null}
       </Text>
-      {prompts.slice(0, visible).map((prompt, index) => (
-        <Text key={index} dimColor wrap="truncate-end">
-          {`  › ${firstLine(prompt)}`}
-        </Text>
-      ))}
-      {showOverflow ? <Text dimColor wrap="truncate-end">{`  +${hidden} more`}</Text> : null}
+      {visibleSlice.map((prompt, offset) => {
+        const index = windowStart + offset;
+        const isSelected = focused && index === activeSelected;
+        return (
+          <Text
+            key={prompt.id ?? index}
+            color={isSelected ? accent : undefined}
+            bold={isSelected}
+            dimColor={!isSelected}
+            wrap="truncate-end"
+          >
+            {isSelected ? `▎ › ${firstLine(prompt)}` : `  › ${firstLine(prompt)}`}
+          </Text>
+        );
+      })}
+      {showOverflow ? <Text dimColor wrap="truncate-end">{`  ${overflowText}`}</Text> : null}
+      {showFocusedHintRow ? (
+        <Box flexShrink={0}>
+          <KeyHints hints={focusedHints} maxWidth={Math.max(0, columns - 2)} />
+        </Box>
+      ) : null}
     </Box>
   );
 });

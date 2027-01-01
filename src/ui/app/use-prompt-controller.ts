@@ -70,6 +70,8 @@ export interface PromptControllerOptions {
   updateConfig: (patch: LocalConfigPatch) => void;
   showStatusNotice: (message: string) => void;
   handleOpenSwitcher: () => void;
+  onFocusQueue: () => void;
+  onBlurQueue: () => void;
   onRemovePersistedSession: (sessionId: SessionId) => void;
 }
 
@@ -111,6 +113,8 @@ export function usePromptController({
   updateConfig,
   showStatusNotice,
   handleOpenSwitcher,
+  onFocusQueue,
+  onBlurQueue,
   onRemovePersistedSession,
 }: PromptControllerOptions) {
   const editDraft = useExternalEditor(terminalModes, editText);
@@ -154,6 +158,8 @@ export function usePromptController({
     showStatusNotice,
     promptInputRef,
     onRestoreDraft: promptWiring.restoreDraft,
+    onFocusQueue,
+    onBlurQueue,
     onRemovePersistedSession,
     localHistoryStore,
     onHistoryRecorded: promptWiring.bumpHistoryRevision,

@@ -102,6 +102,7 @@ export interface PromptInputProps {
   onForceSend?: (text: string, attachments?: PromptAttachments) => void;
   onSubmitEmpty?: () => void;
   onRecallQueued?: () => boolean;
+  onFocusQueue?: () => boolean;
   onCancel: () => void;
   onOpenSwitcher: () => void;
   onOpenHelp?: () => void;
@@ -185,6 +186,7 @@ export const PromptInput = React.memo(function PromptInput({
   onForceSend,
   onSubmitEmpty,
   onRecallQueued,
+  onFocusQueue,
   onCancel,
   onOpenSwitcher,
   onOpenHelp,
@@ -628,6 +630,9 @@ export const PromptInput = React.memo(function PromptInput({
       return undefined;
     }
     const onData = (raw: Buffer | string) => {
+      if (consumePriorKeyRef.current?.()) {
+        return;
+      }
       if (readCanHandleInputRef.current && !readCanHandleInputRef.current()) {
         return;
       }
@@ -752,6 +757,7 @@ export const PromptInput = React.memo(function PromptInput({
         ...(onCycleMode ? { onCycleMode } : {}),
         ...(onIdleNavigate ? { onIdleNavigate } : {}),
         ...(onRecallQueued ? { onRecallQueued } : {}),
+        ...(onFocusQueue ? { onFocusQueue } : {}),
         onOpenSwitcher,
         ...(onOpenHelp ? { onOpenHelp } : {}),
         ...(onNotice ? { onNotice } : {}),

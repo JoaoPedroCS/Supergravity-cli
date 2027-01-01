@@ -3767,6 +3767,18 @@ describe("interaction state machine and ownership", () => {
         baseFacts({ sessionId: null, tooSmall: true }),
         "overlay",
       ],
+      [
+        "queue owns input when focused with non-empty queue",
+        { ...initial, queueSessionId: s1 },
+        baseFacts({ activeQueueLength: 2 }),
+        "queue",
+      ],
+      [
+        "queue yields when empty or when search is active",
+        { ...initial, queueSessionId: s1 },
+        baseFacts({ activeQueueLength: 0 }),
+        "prompt",
+      ],
     ];
 
     const seen = new Set<InteractionOwner>();
@@ -4112,6 +4124,7 @@ describe("interaction state machine and ownership", () => {
           f.askQuestionId === null &&
           s.search.sessionId === f.sessionId,
       ],
+      ["queue", (s, f) => f.sessionId !== null && s.queueSessionId === f.sessionId && (f.activeQueueLength ?? 0) > 0],
       ["shell", (s, f) => f.sessionId !== null && s.shellSessionId === f.sessionId],
       ["prompt", () => true],
     ];
@@ -4123,6 +4136,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: boolean;
         transcriptShortcuts: boolean;
         searchBar: boolean;
+        queueActive: boolean;
         promptActive: boolean;
         shellActive: boolean;
         chord: boolean;
@@ -4135,6 +4149,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: false,
         transcriptShortcuts: false,
         searchBar: false,
+        queueActive: false,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4146,6 +4161,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: false,
         transcriptShortcuts: false,
         searchBar: false,
+        queueActive: false,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4157,6 +4173,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: false,
         transcriptShortcuts: false,
         searchBar: false,
+        queueActive: false,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4168,6 +4185,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: true,
         transcriptShortcuts: false,
         searchBar: false,
+        queueActive: false,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4179,6 +4197,19 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: true,
         transcriptShortcuts: true,
         searchBar: true,
+        queueActive: false,
+        promptActive: false,
+        shellActive: false,
+        chord: false,
+        ctrlCDraft: false,
+        ctrlCAskOther: false,
+      },
+      queue: {
+        scrollKeys: true,
+        mouseScroll: true,
+        transcriptShortcuts: true,
+        searchBar: false,
+        queueActive: true,
         promptActive: false,
         shellActive: false,
         chord: false,
@@ -4190,6 +4221,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: true,
         transcriptShortcuts: true,
         searchBar: false,
+        queueActive: false,
         promptActive: true,
         shellActive: true,
         chord: false,
@@ -4201,6 +4233,7 @@ describe("interaction state machine and ownership", () => {
         mouseScroll: true,
         transcriptShortcuts: true,
         searchBar: false,
+        queueActive: false,
         promptActive: true,
         shellActive: false,
         chord: true,
@@ -4231,6 +4264,7 @@ describe("interaction state machine and ownership", () => {
       assert.equal(caps.mouseScrollActive, spec.mouseScroll && facts.mouseEnabled);
       assert.equal(caps.transcriptShortcutsActive, spec.transcriptShortcuts);
       assert.equal(caps.searchBarVisible, spec.searchBar);
+      assert.equal(caps.queueActive, spec.queueActive);
       assert.equal(caps.promptActive, spec.promptActive);
       assert.equal(caps.shellActive, spec.shellActive);
       assert.equal(caps.chordEnabled, spec.chord && facts.chordKeys && facts.sessionId !== null);
@@ -4243,6 +4277,7 @@ describe("interaction state machine and ownership", () => {
         caps.renderPermission,
         caps.renderAskQuestion,
         caps.searchBarVisible,
+        caps.queueActive,
         caps.promptActive,
       ].filter(Boolean);
       assert.equal(activeControls.length, 1);

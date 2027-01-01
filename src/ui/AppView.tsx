@@ -261,7 +261,22 @@ export function AppView({
         />
       ) : null}
 
-      <QueuedPrompts prompts={activeQueue} paused={queuePaused} maxRows={queueRows} />
+      <QueuedPrompts
+        prompts={activeQueue}
+        paused={queuePaused}
+        maxRows={queueRows}
+        focused={interaction.queueActive}
+        readCanHandleInput={ctx.readCanHandleQueueInput}
+        readLiveQueue={ctx.readLiveActiveQueue}
+        onKeyConsumed={ctx.markQueueKeyConsumed}
+        onEdit={ctx.onQueueEdit}
+        onRemove={ctx.onQueueRemove}
+        onMove={ctx.onQueueMove}
+        onTogglePause={ctx.onQueueTogglePause}
+        onForceSend={ctx.onQueueForceSend}
+        onClear={ctx.onQueueClear}
+        onBlur={ctx.onBlurQueue}
+      />
     </>
   );
 
@@ -282,6 +297,7 @@ export function AppView({
       onForceSend={ctx.onForceSend}
       onSubmitEmpty={ctx.onSubmitEmpty}
       onRecallQueued={ctx.onRecallQueued}
+      onFocusQueue={ctx.onFocusQueue}
       onCycleMode={ctx.onCycleMode}
       chordKeys={interaction.chordEnabled}
       turnKey={activeTurnId}

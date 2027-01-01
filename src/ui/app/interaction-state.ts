@@ -1,7 +1,8 @@
 import type { SessionId } from "../../domain/ids.js";
 import type { Overlay } from "./overlay.js";
 
-export type InteractionOwner = "too-small" | "overlay" | "permission" | "ask-question" | "search" | "shell" | "prompt";
+export type InteractionOwner =
+  "too-small" | "overlay" | "permission" | "ask-question" | "search" | "queue" | "shell" | "prompt";
 
 export const ALL_INTERACTION_OWNERS: readonly InteractionOwner[] = [
   "too-small",
@@ -9,6 +10,7 @@ export const ALL_INTERACTION_OWNERS: readonly InteractionOwner[] = [
   "permission",
   "ask-question",
   "search",
+  "queue",
   "shell",
   "prompt",
 ];
@@ -38,6 +40,7 @@ export interface InteractionFacts {
   readonly isTurnRunning: boolean;
   readonly hasActiveBackgroundTasks: boolean;
   readonly hasRunningLocalCommand: boolean;
+  readonly activeQueueLength?: number;
   readonly mouseEnabled: boolean;
   readonly chordKeys: boolean;
 }
@@ -56,6 +59,7 @@ export interface InteractionState {
   readonly sessionId: SessionId | null;
   readonly overlay: Overlay | null;
   readonly search: InteractionSearchState | null;
+  readonly queueSessionId: SessionId | null;
   readonly shellSessionId: SessionId | null;
   readonly chord: InteractionChordState;
   readonly epoch: number;
@@ -75,6 +79,7 @@ export interface InteractionCapabilities {
   readonly mouseScrollActive: boolean;
   readonly transcriptShortcutsActive: boolean;
   readonly searchBarVisible: boolean;
+  readonly queueActive: boolean;
   readonly promptActive: boolean;
   readonly shellActive: boolean;
   readonly chordEnabled: boolean;
@@ -105,6 +110,8 @@ export type InteractionEvent =
   | { readonly kind: "close_search"; readonly restoreScroll: boolean }
   | { readonly kind: "toggle_search" }
   | { readonly kind: "open_search_tool_view"; readonly overlay: Extract<Overlay, { kind: "tool_view" }> }
+  | { readonly kind: "focus_queue" }
+  | { readonly kind: "blur_queue" }
   | { readonly kind: "enter_shell"; readonly restore?: boolean }
   | { readonly kind: "exit_shell" }
   | { readonly kind: "arm_chord" }
@@ -145,6 +152,7 @@ export function createInitialInteractionState(options: {
     sessionId: options.sessionId ?? null,
     overlay: options.firstLaunch ? { kind: "setup", firstLaunch: true } : null,
     search: null,
+    queueSessionId: null,
     shellSessionId: null,
     chord: DISARMED_CHORD,
     epoch: 0,
@@ -187,8 +195,11 @@ export function isSearchActiveForFacts(
 }
 
 export function deriveInteractionOwner(
-  state: Pick<InteractionState, "overlay" | "search" | "shellSessionId">,
-  facts: Pick<InteractionFacts, "sessionId" | "tooSmall" | "permissionRequestId" | "askQuestionId">,
+  state: Pick<InteractionState, "overlay" | "search" | "queueSessionId" | "shellSessionId">,
+  facts: Pick<
+    InteractionFacts,
+    "sessionId" | "tooSmall" | "permissionRequestId" | "askQuestionId" | "activeQueueLength"
+  >,
 ): InteractionOwner {
   const effectiveOverlay = resolveEffectiveOverlay(state.overlay, facts);
   if (isFullscreenOverlay(effectiveOverlay)) {
@@ -209,6 +220,9 @@ export function deriveInteractionOwner(
   if (isSearchActiveForFacts(state.search, facts)) {
     return "search";
   }
+  if (facts.sessionId !== null && state.queueSessionId === facts.sessionId && (facts.activeQueueLength ?? 0) > 0) {
+    return "queue";
+  }
   if (facts.sessionId !== null && state.shellSessionId === facts.sessionId) {
     return "shell";
   }
@@ -225,6 +239,7 @@ export function canPromptHandleInput(owner: InteractionOwner): boolean {
     case "permission":
     case "ask-question":
     case "search":
+    case "queue":
       return false;
     default:
       return assertNeverOwner(owner);
@@ -234,6 +249,7 @@ export function canPromptHandleInput(owner: InteractionOwner): boolean {
 export function canTranscriptSearchHandleKey(owner: InteractionOwner): boolean {
   switch (owner) {
     case "search":
+    case "queue":
     case "shell":
     case "prompt":
       return true;
@@ -256,6 +272,7 @@ export function isChordAllowedForOwner(owner: InteractionOwner, chordKeys: boole
     case "permission":
     case "ask-question":
     case "search":
+    case "queue":
     case "shell":
       return false;
     default:
@@ -274,10 +291,16 @@ export function isStandaloneShellTrigger(
 }
 
 export function deriveInteractionCapabilities(
-  state: Pick<InteractionState, "overlay" | "search" | "shellSessionId">,
+  state: Pick<InteractionState, "overlay" | "search" | "queueSessionId" | "shellSessionId">,
   facts: Pick<
     InteractionFacts,
-    "sessionId" | "tooSmall" | "permissionRequestId" | "askQuestionId" | "mouseEnabled" | "chordKeys"
+    | "sessionId"
+    | "tooSmall"
+    | "permissionRequestId"
+    | "askQuestionId"
+    | "activeQueueLength"
+    | "mouseEnabled"
+    | "chordKeys"
   >,
 ): InteractionCapabilities {
   const effectiveOverlay = resolveEffectiveOverlay(state.overlay, facts);
@@ -298,6 +321,7 @@ export function deriveInteractionCapabilities(
     mouseScrollActive: false,
     transcriptShortcutsActive: false,
     searchBarVisible: false,
+    queueActive: false,
     promptActive: false,
     shellActive: false,
     chordEnabled: false,
@@ -332,6 +356,14 @@ export function deriveInteractionCapabilities(
         mouseScrollActive: facts.mouseEnabled,
         transcriptShortcutsActive: true,
         searchBarVisible: true,
+      };
+    case "queue":
+      return {
+        ...base,
+        scrollKeysActive: true,
+        mouseScrollActive: facts.mouseEnabled,
+        transcriptShortcutsActive: true,
+        queueActive: true,
       };
     case "shell":
       return {
@@ -408,10 +440,10 @@ function shouldDisarmChord(
 }
 
 export function isChordArmedForFacts(
-  state: Pick<InteractionState, "overlay" | "search" | "shellSessionId" | "chord">,
+  state: Pick<InteractionState, "overlay" | "search" | "queueSessionId" | "shellSessionId" | "chord">,
   facts: Pick<
     InteractionFacts,
-    "sessionId" | "turnId" | "tooSmall" | "permissionRequestId" | "askQuestionId" | "chordKeys"
+    "sessionId" | "turnId" | "tooSmall" | "permissionRequestId" | "askQuestionId" | "activeQueueLength" | "chordKeys"
   >,
 ): boolean {
   return state.chord.armed && !shouldDisarmChord(state.chord, deriveInteractionOwner(state, facts), facts);
@@ -431,6 +463,7 @@ function openSearchTransition(
     ...state,
     sessionId: facts.sessionId,
     search: { sessionId: facts.sessionId },
+    queueSessionId: null,
     chord: disarmingChord ? DISARMED_CHORD : state.chord,
     epoch: nextEpoch,
   };
@@ -529,14 +562,26 @@ export function transitionInteraction(
         nextShellSessionId = null;
       }
 
+      let nextQueueSessionId = state.queueSessionId;
+      if (
+        nextQueueSessionId !== null &&
+        (facts.sessionId === null || nextQueueSessionId !== facts.sessionId || (facts.activeQueueLength ?? 0) <= 0)
+      ) {
+        nextQueueSessionId = null;
+      }
+
       const tentativeState: InteractionState = {
         ...state,
         sessionId: facts.sessionId,
         overlay: nextOverlay,
         search: nextSearch,
+        queueSessionId: nextQueueSessionId,
         shellSessionId: nextShellSessionId,
       };
       const tentativeOwner = deriveInteractionOwner(tentativeState, facts);
+      if (nextQueueSessionId !== null && tentativeOwner !== "queue") {
+        nextQueueSessionId = null;
+      }
 
       let nextChord = state.chord;
       let disarmingChord = false;
@@ -549,6 +594,7 @@ export function transitionInteraction(
         state.sessionId !== facts.sessionId ||
         nextOverlay !== state.overlay ||
         nextSearch !== state.search ||
+        nextQueueSessionId !== state.queueSessionId ||
         nextShellSessionId !== state.shellSessionId ||
         nextChord !== state.chord;
 
@@ -561,6 +607,7 @@ export function transitionInteraction(
         sessionId: facts.sessionId,
         overlay: nextOverlay,
         search: nextSearch,
+        queueSessionId: nextQueueSessionId,
         shellSessionId: nextShellSessionId,
         chord: nextChord,
         epoch: nextEpoch,
@@ -586,6 +633,7 @@ export function transitionInteraction(
         ...state,
         sessionId: facts.sessionId,
         overlay: event.overlay,
+        queueSessionId: null,
         chord: disarmingChord ? DISARMED_CHORD : state.chord,
         epoch: nextEpoch,
       };
@@ -657,6 +705,41 @@ export function transitionInteraction(
       };
     }
 
+    case "focus_queue": {
+      if (facts.sessionId === null || previousOwner !== "prompt" || (facts.activeQueueLength ?? 0) <= 0) {
+        return { state, effects: [] };
+      }
+      const nextEpoch = state.epoch + 1;
+      const disarmingChord = state.chord.armed;
+      const nextState: InteractionState = {
+        ...state,
+        sessionId: facts.sessionId,
+        queueSessionId: facts.sessionId,
+        chord: disarmingChord ? DISARMED_CHORD : state.chord,
+        epoch: nextEpoch,
+      };
+      const stamp = makeStamp(nextEpoch, facts.sessionId);
+      return {
+        state: nextState,
+        effects: disarmingChord ? [{ kind: "disarm_chord", stamp }] : [],
+      };
+    }
+
+    case "blur_queue": {
+      if (state.queueSessionId === null) {
+        return { state, effects: [] };
+      }
+      return {
+        state: {
+          ...state,
+          sessionId: facts.sessionId,
+          queueSessionId: null,
+          epoch: state.epoch + 1,
+        },
+        effects: [],
+      };
+    }
+
     case "enter_shell": {
       if (facts.sessionId === null || (!event.restore && previousOwner !== "prompt")) {
         return { state, effects: [] };
@@ -669,6 +752,7 @@ export function transitionInteraction(
       const nextState: InteractionState = {
         ...state,
         sessionId: facts.sessionId,
+        queueSessionId: null,
         shellSessionId: facts.sessionId,
         chord: disarmingChord ? DISARMED_CHORD : state.chord,
         epoch: nextEpoch,

@@ -61,6 +61,7 @@ export type PromptKeyAction =
   | { kind: "undo" }
   | { kind: "redo" }
   | { kind: "stash_toggle" }
+  | { kind: "focus_queue" }
   | { kind: "yank" }
   | { kind: "yank_pop" }
   | {
@@ -177,6 +178,10 @@ export function routePromptKey(
     return { kind: "stash_toggle" };
   }
 
+  if (key.meta && !key.ctrl && !key.shift && input === "q" && isEmptyPromptInput(current) && !ctx.shellActive) {
+    return { kind: "focus_queue" };
+  }
+
   if (key.ctrl && !key.shift && !key.meta && input === "y") {
     return { kind: "yank" };
   }
@@ -272,6 +277,7 @@ export interface PromptKeyDispatchDeps {
   onCycleMode?: () => void;
   onIdleNavigate?: (direction: "up" | "down" | "right") => boolean;
   onRecallQueued?: () => boolean;
+  onFocusQueue?: () => boolean;
   onOpenSwitcher: () => void;
   onOpenHelp?: () => void;
   onNotice?: (message: string) => void;
@@ -432,6 +438,9 @@ export function dispatchPromptKeyAction(action: PromptKeyAction, deps: PromptKey
       deps.commitState(stashed !== null ? restoreDraftSnapshot(stashed) : EMPTY_STATE, false, false, "separate");
       return;
     }
+    case "focus_queue":
+      deps.onFocusQueue?.();
+      return;
     case "yank": {
       const yanked = yankLatest(deps.killRef.current, current);
       if (yanked) {

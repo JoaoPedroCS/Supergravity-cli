@@ -14,6 +14,7 @@ import type { EditDraft } from "../use-external-editor.js";
 import type { InteractionEvent, InteractionOwner, UiEffect } from "./interaction-state.js";
 import type { OverlayHandlers } from "./OverlayHost.js";
 import type { TranscriptViewState } from "./use-prompt-controller.js";
+import type { QueuedPrompt } from "./use-prompt-queue.js";
 import type { SessionExpansion } from "./use-transcript-search.js";
 
 export interface TranscriptEffectBridge {
@@ -51,6 +52,17 @@ export interface AppActionsContextValue {
   readonly onForceSend: (text: string, attachments?: Parameters<AcpClientLike["sendPrompt"]>[2]) => void;
   readonly onSubmitEmpty: () => void;
   readonly onRecallQueued: () => boolean;
+  readonly onFocusQueue: () => boolean;
+  readonly onBlurQueue: () => void;
+  readonly readCanHandleQueueInput: () => boolean;
+  readonly readLiveActiveQueue: () => readonly QueuedPrompt[];
+  readonly markQueueKeyConsumed: () => void;
+  readonly onQueueEdit: (index: number, item: QueuedPrompt) => void;
+  readonly onQueueRemove: (index: number, item: QueuedPrompt) => void;
+  readonly onQueueMove: (from: number, to: number, item: QueuedPrompt) => void;
+  readonly onQueueTogglePause: () => void;
+  readonly onQueueForceSend: (index: number, item: QueuedPrompt) => void;
+  readonly onQueueClear: () => void;
   readonly showStatusNotice: (message: string) => void;
   readonly handleCopySelection: (text: string) => void;
   readonly readOwner: () => InteractionOwner;

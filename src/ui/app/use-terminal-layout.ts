@@ -37,6 +37,7 @@ export interface TerminalLayoutOptions {
   searching: boolean;
   activity: ActiveSessionActivity | null;
   activeQueueLength: number;
+  queueFocused?: boolean;
 }
 
 export function useTerminalLayout({
@@ -58,6 +59,7 @@ export function useTerminalLayout({
   searching,
   activity,
   activeQueueLength,
+  queueFocused = false,
 }: TerminalLayoutOptions) {
   useRedraw(terminalModes);
   useSuspendKey(
@@ -85,12 +87,13 @@ export function useTerminalLayout({
     searching,
     ...(promptMetrics.hasMeasured ? { promptRows: promptMetrics.height } : {}),
     dockWantedRows: activity
-      ? activityDockRows(activity, activity.liveBuilders) + queuedPromptRows(activeQueueLength)
-      : 0,
+      ? activityDockRows(activity, activity.liveBuilders) +
+        queuedPromptRows(activeQueueLength, { focused: queueFocused })
+      : queuedPromptRows(activeQueueLength, { focused: queueFocused }),
     ...(permissionDetailLineCount !== undefined ? { permissionDetailLineCount } : {}),
   });
 
-  const queueRows = Math.min(queuedPromptRows(activeQueueLength), layout.dockMaxRows);
+  const queueRows = Math.min(queuedPromptRows(activeQueueLength, { focused: queueFocused }), layout.dockMaxRows);
 
   return {
     columns,

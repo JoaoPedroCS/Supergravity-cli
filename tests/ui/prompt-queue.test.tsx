@@ -10,6 +10,11 @@ import { SHORTCUTS } from "../../src/ui/shortcuts.js";
 import { flushMicrotasks, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 
 const UP = "\u001b[A";
+const DOWN = "\u001b[B";
+const SHIFT_UP = "\u001b[1;2A";
+const SHIFT_DOWN = "\u001b[1;2B";
+const ALT_Q = "\u001bq";
+const FWD_DEL = "\u001b[3~";
 const ESC = "\u001b";
 const CTRL_C = "\u0003";
 const CTRL_X = "\u0018";
@@ -174,6 +179,7 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.frame()).toContain("› second");
 
     await q.key(UP);
+    await q.key("\r");
     await q.waitFrame(/2 queued/);
     expect(q.frame()).toMatch(/> fourth/);
     await q.key(CTRL_C);
@@ -370,7 +376,156 @@ describe("prompt queue (real App over JSON-RPC)", () => {
   });
 
   it("queuedPromptRows counts the title, up to three prompts and an overflow row", () => {
-    expect([0, 1, 3, 7].map(queuedPromptRows)).toEqual([0, 2, 4, 5]);
+    expect([0, 1, 3, 7].map((n) => queuedPromptRows(n))).toEqual([0, 2, 4, 5]);
+    expect(queuedPromptRows(2, { focused: true })).toBe(4);
+    expect(queuedPromptRows(5, { focused: true })).toBe(6);
+  });
+
+  it("preserves single-item ↑ direct recall while Alt+Q and multi-item ↑ focus QueuedPrompts for CRUD, reorder, pause, force-send, clear, and safe Esc", async () => {
+    const q = await mount();
+    await q.submit("running");
+    await q.expectSent("running");
+
+    // Single-item ↑ pops directly into the composer without entering queue focus
+    await q.submit("solo");
+    await q.waitFrame(/1 queued/);
+    await q.key(UP);
+    await q.waitFrame(/> solo/);
+    expect(q.frame()).not.toContain("1 queued");
+    await q.key(CTRL_C);
+
+    // Single-item Alt+Q enters queue focus, Esc returns to prompt without cancelling turn
+    await q.submit("only-one");
+    await q.waitFrame(/1 queued/);
+    await q.key(ALT_Q);
+    await q.waitFrame(/▎ › only-one/);
+    await q.key(ESC);
+    await q.waitFrame(/› only-one/);
+    expect(q.frame()).not.toContain("▎ › only-one");
+    await q.expectCancels(0);
+
+    // Multi-item ↑ focuses newest item; reorder, delete, pause/resume, force-send, and clear
+    await q.submit("two");
+    await q.submit("three");
+    await q.waitFrame(/3 queued/);
+    await q.key(UP);
+    await q.waitFrame(/▎ › three/);
+
+    // Reorder: Shift+↑ moves "three" above "two", Shift+↓ moves it back, Shift+↑ twice puts it first
+    await q.key(SHIFT_UP);
+    await q.waitFrame(/› only-one[\s\S]*▎ › three[\s\S]*› two/);
+    await q.key(SHIFT_DOWN);
+    await q.waitFrame(/› only-one[\s\S]*› two[\s\S]*▎ › three/);
+    await q.key(SHIFT_UP);
+    await q.key(SHIFT_UP);
+    await q.waitFrame(/▎ › three[\s\S]*› only-one[\s\S]*› two/);
+
+    // Delete middle item ("only-one") with ↓ then d
+    await q.key(DOWN);
+    await q.waitFrame(/▎ › only-one/);
+    await q.key("d");
+    await q.waitFrame(/2 queued/);
+    expect(q.frame()).not.toContain("only-one");
+
+    // Toggle pause with p while busy, finish turn -> stays paused, then p unpauses and drains "three"
+    await q.key("p");
+    await q.waitFrame(/2 queued · paused/);
+    await q.finish();
+    expect(q.sent()).toEqual(prompts("running"));
+    await q.key("p");
+    await q.expectSent("three");
+    await q.waitFrame(/1 queued/);
+    await q.key(ESC);
+
+    // Add two more, focus with ↑, navigate to middle ("beta"), Ctrl+Enter force-sends "beta" preserving "two" and "gamma"
+    await q.submit("beta");
+    await q.submit("gamma");
+    await q.waitFrame(/3 queued/);
+    await q.key(UP);
+    await q.key(UP);
+    await q.waitFrame(/▎ › beta/);
+    await q.key(CTRL_ENTER);
+    await q.expectCancels(1);
+    await q.finish(undefined, "cancelled");
+    await q.expectSent("beta");
+    await q.waitFrame(/2 queued/);
+    expect(q.frame()).toContain("› two");
+    expect(q.frame()).toContain("› gamma");
+
+    // Delete via Forward Delete and edit via 'e' without leaking 'e' into the composer
+    await q.key(UP);
+    await q.waitFrame(/▎ › gamma/);
+    await q.key(FWD_DEL);
+    await q.waitFrame(/1 queued/);
+    await q.key(ALT_Q);
+    await q.waitFrame(/▎ › two/);
+    await q.key("e");
+    await q.waitFrame(/> two/);
+    expect(q.frame()).not.toContain("> twoe");
+    await q.key(CTRL_C);
+
+    // Clear with 'c' clears pending force-send and queue; late cancellation never sends cleared item
+    await q.submit("keep-out-1");
+    await q.submit("keep-out-2");
+    await q.waitFrame(/2 queued/);
+    await q.key(UP);
+    await q.waitFrame(/▎ › keep-out-2/);
+    await q.key("c");
+    await vi.waitFor(() => expect(q.frame()).not.toContain("queued"));
+    await q.finish();
+    expect(q.sent()).toEqual(prompts("running", "three", "beta"));
+  });
+
+  it("revalidates selected item across background drain and clears pending force-send without resurrecting on late failure", async () => {
+    const q = await mount(2);
+    const [a, b] = q.ids as [SessionId, SessionId];
+    await q.submit("run-a");
+    await q.expectSent("run-a");
+    await q.submit("q1");
+    await q.submit("q2");
+    await q.submit("q3");
+    await q.waitFrame(/3 queued/);
+
+    // Focus newest ("q3"), then background turn finishes and drains "q1" -> "q3" stays selected
+    await q.key(UP);
+    await q.waitFrame(/▎ › q3/);
+    await q.finish(a);
+    await q.expectSent("q1");
+    await q.waitFrame(/2 queued/);
+    expect(q.frame()).toContain("▎ › q3");
+
+    // Switching sessions releases queue focus cleanly
+    await act(async () => {
+      q.store.setActiveSession(b);
+    });
+    await act(async () => {
+      q.store.setActiveSession(a);
+    });
+    expect(q.frame()).not.toContain("▎ › q3");
+
+    // Force-send while send fails after clear: cleared queue never resurrects the failed item
+    let rejectHeld!: (err: Error) => void;
+    const sendSpy = vi.spyOn(q.client, "sendPrompt").mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectHeld = reject;
+        }),
+    );
+    await q.key(UP);
+    await q.waitFrame(/▎ › q3/);
+    await q.key(CTRL_ENTER);
+    await q.finish(a, "cancelled");
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+    await q.key(ALT_Q);
+    await q.key("c");
+    await vi.waitFor(() => expect(q.frame()).not.toContain("queued"));
+    await act(async () => {
+      rejectHeld(new Error("late failure after clear"));
+    });
+    await flushMicrotasks();
+    expect(q.frame()).not.toContain("q3");
+    expect(q.frame()).not.toMatch(/\d+ queued/);
+    sendSpy.mockRestore();
   });
 });
 

@@ -68,6 +68,8 @@ export interface PromptSubmissionDeps {
   showStatusNotice: (message: string) => void;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
   onRestoreDraft: (draft: ScopedPendingDraft) => void;
+  onFocusQueue?: () => void;
+  onBlurQueue?: () => void;
   onRemovePersistedSession?: (sessionId: SessionId) => void;
   localHistoryStore?: LocalHistoryStore | undefined;
   onHistoryRecorded?: () => void;
@@ -75,6 +77,7 @@ export interface PromptSubmissionDeps {
 
 export interface PromptSubmissionActions {
   queues: PromptQueues;
+  readQueue: (sessionId: SessionId) => readonly QueuedPrompt[];
   isQueuePaused: (sessionId: SessionId) => boolean;
   sendInitPrompt: () => void;
   restartBackend: () => void;
@@ -82,6 +85,13 @@ export interface PromptSubmissionActions {
   handleForceSend: (text: string, attachments?: PromptAttachments) => void;
   handleSubmitEmpty: () => void;
   handleRecallQueued: () => boolean;
+  handleFocusQueue: () => boolean;
+  handleQueueEdit: (index: number, item: QueuedPrompt) => void;
+  handleQueueRemove: (index: number, item: QueuedPrompt) => void;
+  handleQueueMove: (from: number, to: number, item: QueuedPrompt) => void;
+  handleQueueTogglePause: () => void;
+  handleQueueForceSend: (index: number, item: QueuedPrompt) => void;
+  handleQueueClear: () => void;
   handleCancelTurn: (targetSessionId?: SessionId) => void;
   handleCancelBackgroundTasks: (targetSessionId?: SessionId) => boolean;
   handleOpenHelp: () => void;
@@ -111,6 +121,8 @@ export function usePromptSubmission({
   showStatusNotice,
   promptInputRef,
   onRestoreDraft,
+  onFocusQueue,
+  onBlurQueue,
   onRemovePersistedSession,
   localHistoryStore,
   onHistoryRecorded,
@@ -422,15 +434,114 @@ export function usePromptSubmission({
   const handleRecallQueued = useCallback((): boolean => {
     const sessionId = store.getActiveSession()?.sessionId;
     if (!sessionId) return false;
-    const last = promptQueue.popLast(sessionId);
-    if (!last) return false;
+    const items = promptQueue.readQueue(sessionId);
+    if (items.length === 0) return false;
+    if (items.length > 1) {
+      onFocusQueue?.();
+      return true;
+    }
+    const only = items[0]!;
     const restored = promptInputRef.current?.restore({
-      text: last.attachments?.displayText ?? last.text,
-      ...(last.attachments?.images ? { images: last.attachments.images } : {}),
+      text: only.attachments?.displayText ?? only.text,
+      ...(only.attachments?.images ? { images: only.attachments.images } : {}),
     });
-    if (!restored) promptQueue.enqueue(sessionId, last);
+    if (!restored) return false;
+    promptQueue.removeAt(sessionId, 0, only);
     return true;
-  }, [store, promptInputRef, promptQueue.popLast, promptQueue.enqueue]);
+  }, [store, promptInputRef, promptQueue.readQueue, promptQueue.removeAt, onFocusQueue]);
+
+  const handleFocusQueue = useCallback((): boolean => {
+    const sessionId = store.getActiveSession()?.sessionId;
+    if (!sessionId || promptQueue.readQueue(sessionId).length === 0) return false;
+    onFocusQueue?.();
+    return true;
+  }, [store, promptQueue.readQueue, onFocusQueue]);
+
+  const handleQueueEdit = useCallback(
+    (index: number, item: QueuedPrompt) => {
+      const sessionId = store.getActiveSession()?.sessionId;
+      if (!sessionId) {
+        onBlurQueue?.();
+        return;
+      }
+      const live = promptQueue.readQueue(sessionId);
+      const liveIdx =
+        live.indexOf(item) !== -1
+          ? live.indexOf(item)
+          : live.findIndex((q) => item.id !== undefined && q.id === item.id);
+      if (liveIdx === -1) {
+        if (live.length === 0) onBlurQueue?.();
+        return;
+      }
+      const liveItem = live[liveIdx]!;
+      const restored = promptInputRef.current?.restore({
+        text: liveItem.attachments?.displayText ?? liveItem.text,
+        ...(liveItem.attachments?.images ? { images: liveItem.attachments.images } : {}),
+      });
+      if (!restored) {
+        onBlurQueue?.();
+        return;
+      }
+      promptQueue.removeAt(sessionId, liveIdx, liveItem);
+      onBlurQueue?.();
+    },
+    [store, promptInputRef, promptQueue.readQueue, promptQueue.removeAt, onBlurQueue],
+  );
+
+  const handleQueueRemove = useCallback(
+    (index: number, item: QueuedPrompt) => {
+      const sessionId = store.getActiveSession()?.sessionId;
+      if (!sessionId) return;
+      promptQueue.removeAt(sessionId, index, item);
+      if (promptQueue.readQueue(sessionId).length === 0) {
+        onBlurQueue?.();
+      }
+    },
+    [store, promptQueue.removeAt, promptQueue.readQueue, onBlurQueue],
+  );
+
+  const handleQueueMove = useCallback(
+    (from: number, to: number, item: QueuedPrompt) => {
+      const sessionId = store.getActiveSession()?.sessionId;
+      if (!sessionId) return;
+      promptQueue.move(sessionId, from, to, item);
+    },
+    [store, promptQueue.move],
+  );
+
+  const handleQueueTogglePause = useCallback(() => {
+    const sessionId = store.getActiveSession()?.sessionId;
+    if (!sessionId) return;
+    const paused = promptQueue.isPaused(sessionId);
+    promptQueue.setPaused(sessionId, !paused);
+    if (promptQueue.readQueue(sessionId).length === 0) {
+      onBlurQueue?.();
+    }
+  }, [store, promptQueue.isPaused, promptQueue.setPaused, promptQueue.readQueue, onBlurQueue]);
+
+  const handleQueueForceSend = useCallback(
+    (index: number, item: QueuedPrompt) => {
+      const sessionId = store.getActiveSession()?.sessionId;
+      if (!sessionId) {
+        onBlurQueue?.();
+        return;
+      }
+      setBannerError(null);
+      promptQueue.forceSendAt(sessionId, index, item);
+      onBlurQueue?.();
+    },
+    [store, setBannerError, promptQueue.forceSendAt, onBlurQueue],
+  );
+
+  const handleQueueClear = useCallback(() => {
+    const sessionId = store.getActiveSession()?.sessionId;
+    if (!sessionId) {
+      onBlurQueue?.();
+      return;
+    }
+    promptQueue.clear(sessionId);
+    onBlurQueue?.();
+  }, [store, promptQueue.clear, onBlurQueue]);
 
   const handleCancelTurn = useCallback(
     (targetSessionId?: SessionId) => {
@@ -550,6 +661,7 @@ export function usePromptSubmission({
 
   return {
     queues: promptQueue.queues,
+    readQueue: promptQueue.readQueue,
     isQueuePaused: promptQueue.isPaused,
     sendInitPrompt,
     restartBackend,
@@ -557,6 +669,13 @@ export function usePromptSubmission({
     handleForceSend,
     handleSubmitEmpty,
     handleRecallQueued,
+    handleFocusQueue,
+    handleQueueEdit,
+    handleQueueRemove,
+    handleQueueMove,
+    handleQueueTogglePause,
+    handleQueueForceSend,
+    handleQueueClear,
     handleCancelTurn,
     handleCancelBackgroundTasks,
     handleOpenHelp,
