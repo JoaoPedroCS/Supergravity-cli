@@ -69,7 +69,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await stopClients.pop()!();
     }
     while (tempDirs.length > 0) {
-      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await fs.promises.rm(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   });
 
