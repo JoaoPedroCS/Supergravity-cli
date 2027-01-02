@@ -293,7 +293,12 @@ export function layoutMarkdownTable(
       if (w.length > height) height = w.length;
     }
     for (let lineIdx = 0; lineIdx < height; lineIdx += 1) {
-      const padded = wrappedPerCol.map((w, c) => w[lineIdx] ?? makeCell([{ text: " ".repeat(colWidths[c]!) }]));
+      const padded = wrappedPerCol.map((w, c) => {
+        const cell = w[lineIdx];
+        if (cell) return cell;
+        const text = " ".repeat(colWidths[c]!);
+        return { text, segments: [{ text }] };
+      });
       lines.push({ kind, cells: padded.map((c) => c.text), segments: padded.map((c) => c.segments) });
     }
   };

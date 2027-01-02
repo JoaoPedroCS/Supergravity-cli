@@ -49,7 +49,7 @@ import { cleanTranscriptText } from "../../src/util/terminal-text.js";
 import { markdownDocArb, PROPERTY_RUNS, PROPERTY_SEED } from "../helpers/terminal-text-arb.js";
 import { ToolCallPill } from "../../src/ui/ToolCallRow.js";
 import { tableCellSegments } from "../../src/ui/chat-markdown-parse.js";
-import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
+import { layoutMarkdownTable, tableLineText } from "../../src/ui/markdown-table.js";
 import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
 import {
   computeVirtualWindow,
@@ -2437,6 +2437,20 @@ describe("syntax highlighting, inline markdown and GFM tables", () => {
     const bodyLines = shrunk.lines.filter((l) => l.kind === "row");
     expect(bodyLines.length).toBeGreaterThan(1);
     expect(bodyLines.map((l) => (l.kind === "row" ? l.cells[1]!.trim() : "")).join(" ")).toBe(long);
+
+    const wrapped = layoutMarkdownTable(
+      ["Name", "Text"],
+      ["left", "left"],
+      [["ok", "one two three four five six seven"]],
+      20,
+    );
+    if (wrapped.mode !== "grid") throw new Error("expected a grid");
+    expect(wrapped.lines.filter((line) => line.kind === "row").length).toBeGreaterThan(1);
+    for (const line of wrapped.lines) {
+      expect(cellWidthOf(tableLineText(line))).toBe(20);
+      if (line.kind !== "border")
+        expect(line.segments.map((cell) => cellWidthOf(cell.map((s) => s.text).join("")))).toEqual(wrapped.colWidths);
+    }
 
     const partial = splitMarkdownBlocks("| ColA | ColB |\n| val1 | val2 |");
     expect(partial).toHaveLength(1);
