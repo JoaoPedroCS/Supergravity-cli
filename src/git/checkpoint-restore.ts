@@ -1,8 +1,9 @@
 import { isUtf8 } from "node:buffer";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isOmitted, isCheckpointId } from "./checkpoint-fs.js";
+import { writeCheckpointFile } from "./checkpoint-write.js";
 import { readCheckout } from "../acp/git-checkout.js";
 import type { SessionId } from "../domain/ids.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
@@ -140,15 +141,6 @@ async function safeLstat(target: string): Promise<fs.Stats | null> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
-}
-
-async function safeLstatBigInt(target: string): Promise<fs.BigIntStats | null> {
-  try {
-    return await fs.promises.lstat(target, { bigint: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
 }
@@ -532,105 +524,6 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
   }
 }
 
-async function ensureSafeParentDir(worktreeRoot: string, relPath: string, createMissing: boolean): Promise<string> {
-  const parentParts = relPath.split("/").slice(0, -1);
-  let current = worktreeRoot;
-  for (const part of parentParts) {
-    current = path.join(current, part);
-    const st = await safeLstat(current);
-    if (st === null) {
-      if (!createMissing) throw new Error("Parent directory does not exist");
-      await fs.promises.mkdir(current, { mode: 0o755 });
-    } else if (!st.isDirectory() || st.isSymbolicLink()) {
-      throw new Error("Unsafe ancestor directory (symlink or non-directory)");
-    }
-    if ((await safeLstat(path.join(current, ".git"))) !== null) {
-      throw new Error("Refusing to write inside nested Git repository");
-    }
-  }
-  const realParent = await safeRealpath(current);
-  if (!realParent || normalizeRootKey(realParent) !== normalizeRootKey(current)) {
-    throw new Error("Parent directory resolves outside canonical checkout");
-  }
-  return current;
-}
-
-async function verifyExpectedDiskState(
-  fullPath: string,
-  expected: ExpectedDiskState,
-  maxFileBytes: number,
-  indexMode?: CheckpointFileMode,
-): Promise<{ dev: bigint; ino: bigint } | null> {
-  const lstat = await safeLstatBigInt(fullPath);
-  if (expected.kind === "missing") {
-    if (lstat !== null) throw new Error("File appeared after preview");
-    return null;
-  }
-  if (!lstat) throw new Error("File disappeared after preview");
-  if (lstat.isSymbolicLink() || !lstat.isFile()) throw new Error("Refusing to modify symlink or non-regular target");
-  if (process.platform !== "win32" && lstat.nlink !== 1n) throw new Error("Refusing to modify hardlinked file");
-
-  const current = await readSafeRegularFile(fullPath, maxFileBytes, indexMode);
-  if (
-    current === "too-large" ||
-    current === "skip" ||
-    current.sha256 !== expected.sha256 ||
-    current.mode !== expected.mode
-  ) {
-    throw new Error("File changed after preview");
-  }
-  return { dev: lstat.dev, ino: lstat.ino };
-}
-
-async function atomicWriteRestoredFile(params: {
-  parentDir: string;
-  fullPath: string;
-  bytes: Buffer;
-  mode: CheckpointFileMode;
-  effect: "restore" | "recreate";
-  expectedInode: { dev: bigint; ino: bigint } | null;
-}): Promise<void> {
-  const { parentDir, fullPath, bytes, mode, effect, expectedInode } = params;
-  const tmpName = `.sgy-restore-${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
-  const tmpPath = path.join(parentDir, tmpName);
-  const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
-
-  let handle: fs.promises.FileHandle | null = null;
-  let replaced = false;
-  try {
-    handle = await fs.promises.open(tmpPath, openFlags, 0o600);
-    await handle.writeFile(bytes);
-    await handle.close();
-    handle = null;
-    if (process.platform !== "win32") await fs.promises.chmod(tmpPath, mode === "100755" ? 0o755 : 0o644);
-
-    const realParent = await safeRealpath(parentDir);
-    const liveStat = await safeLstatBigInt(fullPath);
-    if (!realParent || normalizeRootKey(realParent) !== normalizeRootKey(parentDir)) {
-      throw new Error("Parent directory changed before write");
-    }
-    if (effect === "recreate") {
-      if (liveStat !== null) throw new Error("File appeared before recreate");
-      await fs.promises.link(tmpPath, fullPath);
-      replaced = true;
-      return;
-    }
-    if (
-      !liveStat ||
-      liveStat.isSymbolicLink() ||
-      !liveStat.isFile() ||
-      (expectedInode && (liveStat.dev !== expectedInode.dev || liveStat.ino !== expectedInode.ino))
-    ) {
-      throw new Error("Target changed to unsafe type before replace");
-    }
-    await fs.promises.rename(tmpPath, fullPath);
-    replaced = true;
-  } finally {
-    if (handle) await handle.close();
-    if (!replaced || effect === "recreate") await fs.promises.rm(tmpPath, { force: true });
-  }
-}
-
 export async function applyRestore(options: ApplyRestoreOptions): Promise<ApplyRestoreResult> {
   const {
     service,
@@ -645,7 +538,10 @@ export async function applyRestore(options: ApplyRestoreOptions): Promise<ApplyR
     env,
   } = options;
 
-  const isStillOwned = () => currentOwnerSessionId() === expectedOwnerSessionId && (isCurrent?.() ?? true);
+  const isStillOwned = () =>
+    preview.ownerSessionId === expectedOwnerSessionId &&
+    currentOwnerSessionId() === expectedOwnerSessionId &&
+    (isCurrent?.() ?? true);
   const checkPreconditions = (): ApplyRestoreResult | null => {
     if (!service.isEnabled()) {
       return { ok: false, reason: "disabled", message: "File checkpoints are off.", restored: [], failed: [] };
@@ -664,6 +560,7 @@ export async function applyRestore(options: ApplyRestoreOptions): Promise<ApplyR
   const preFail = checkPreconditions();
   if (preFail) return preFail;
 
+  const omitted = new Set(preview.record.omitted);
   const byPath = new Map(preview.files.map((item) => [item.path, item]));
   const targets: RestorePreviewFile[] = [];
   const seen = new Set<string>();
@@ -671,7 +568,21 @@ export async function applyRestore(options: ApplyRestoreOptions): Promise<ApplyR
     if (seen.has(rawPath)) continue;
     seen.add(rawPath);
     const entry = byPath.get(rawPath);
-    if (!isSafeRelativeCheckpointPath(rawPath) || !entry || !entry.selectable || !entry.expectedCurrent) {
+    const pre = preview.record.files[rawPath];
+    const post = preview.record.postTurn?.files[rawPath];
+    if (
+      !isSafeRelativeCheckpointPath(rawPath) ||
+      isOmitted(rawPath, omitted) ||
+      !entry ||
+      !entry.selectable ||
+      !entry.expectedCurrent ||
+      (pre
+        ? entry.preEntry !== pre || entry.effect !== (entry.expectedCurrent.kind === "missing" ? "recreate" : "restore")
+        : entry.effect !== "delete" ||
+          entry.expectedCurrent.kind !== "file" ||
+          !post?.existed ||
+          post.source !== "tool_diff")
+    ) {
       return {
         ok: false,
         reason: "invalid-path",
@@ -732,7 +643,11 @@ export async function applyRestore(options: ApplyRestoreOptions): Promise<ApplyR
       };
     }
 
-    if (!(await service.verifyShadowSnapshot(preview.record))) {
+    if (
+      preview.record.id !== preview.checkpointId ||
+      preview.record.workspaceHash !== preview.workspaceHash ||
+      !(await service.verifyShadowSnapshot(preview.record))
+    ) {
       return {
         ok: false,
         reason: "snapshot-missing",
@@ -751,33 +666,39 @@ export async function applyRestore(options: ApplyRestoreOptions): Promise<ApplyR
         continue;
       }
       try {
-        const parentDir = await ensureSafeParentDir(preview.workspaceRoot, item.path, item.effect === "recreate");
-        const fullPath = path.join(preview.workspaceRoot, ...item.path.split("/"));
-        const expectedInode = await verifyExpectedDiskState(
-          fullPath,
-          item.expectedCurrent!,
-          service.limits.maxFileBytes,
-          item.expectedCurrent!.kind === "file" ? item.expectedCurrent!.mode : undefined,
-        );
-
-        if (item.effect === "delete") {
-          await fs.promises.unlink(fullPath);
-          restored.push(item.path);
-          continue;
-        }
-
-        const preBytes = await service.readBlob(preview.workspaceHash, item.preEntry!.oid);
-        if (createHash("sha256").update(preBytes).digest("hex") !== item.preEntry!.sha256) {
+        const bytes = item.preEntry ? await service.readBlob(preview.workspaceHash, item.preEntry.oid) : null;
+        if (bytes && createHash("sha256").update(bytes).digest("hex") !== item.preEntry!.sha256)
           throw new Error("Checkpoint blob integrity check failed");
-        }
-        await atomicWriteRestoredFile({
-          parentDir,
-          fullPath,
-          bytes: preBytes,
-          mode: item.preEntry!.mode,
-          effect: item.effect,
-          expectedInode,
-        });
+        const authorize = () => {
+          if (!service.isEnabled() || !isStillOwned()) throw new Error("Session or setting changed");
+        };
+        const refresh = async () => {
+          authorize();
+          const [key, candidates, busy, verified] = await Promise.all([
+            service.resolveWorkspaceKey(cwd),
+            service.enumerateWorkspace(preview.workspaceRoot, service.limits.timeoutMs, [item.path]),
+            findBlockingSessions({
+              targetRoot: preview.workspaceRoot,
+              sessions: sessions(),
+              getLocalTitle,
+              env,
+              timeoutMs: service.limits.timeoutMs,
+            }),
+            service.verifyShadowSnapshot(preview.record),
+          ]);
+          authorize();
+          if (
+            !verified ||
+            key?.hash !== preview.workspaceHash ||
+            key.root !== preview.workspaceRoot ||
+            busy.length ||
+            !candidates?.paths.includes(item.path)
+          ) {
+            throw new Error("Checkout, snapshot or file eligibility changed");
+          }
+        };
+        await refresh();
+        await writeCheckpointFile(preview.workspaceRoot, item, bytes, service.limits.maxFileBytes, authorize, refresh);
         restored.push(item.path);
       } catch (error) {
         failed.push({ path: item.path, reason: errorMessage(error) });

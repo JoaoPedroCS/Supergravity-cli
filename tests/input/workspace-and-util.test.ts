@@ -3063,6 +3063,39 @@ describe("file checkpoints shadow-Git store", () => {
     result.dispose();
   });
 
+  it.runIf(process.platform === "linux")(
+    "binds rename to the validated directory when an ancestor is swapped at the syscall",
+    async () => {
+      const { cwd, create, preview, apply } = checkpointFixture();
+      const outside = makeTempDir("sgy-cp-race-");
+      writeFile(cwd, "dir/file", "before");
+      fs.chmodSync(path.join(cwd, "dir/file"), 0o600);
+      const handle = await create();
+      writeFile(cwd, "dir/file", "after");
+      writeFile(outside, "file", "private");
+      const view = await preview(handle.checkpointId);
+      const rename = fs.promises.rename;
+      const spy = vi.spyOn(fs.promises, "rename").mockImplementationOnce(async (from, to) => {
+        fs.renameSync(path.join(cwd, "dir"), path.join(cwd, "moved"));
+        fs.symlinkSync(outside, path.join(cwd, "dir"));
+        fs.writeFileSync(path.join(outside, path.basename(String(from))), "decoy");
+        await rename(from, to);
+      });
+      try {
+        expect(await applyRestore({ ...apply, preview: view, selectedPaths: ["dir/file"] })).toMatchObject({
+          ok: true,
+        });
+        expect(fs.readFileSync(path.join(cwd, "moved/file"), "utf8")).toBe("before");
+        expect(spy).toHaveBeenCalled();
+        expect(fs.readFileSync(path.join(outside, "file"), "utf8")).toBe("private");
+        expect(fs.statSync(path.join(cwd, "moved/file")).mode & 0o777).toBe(0o600);
+      } finally {
+        spy.mockRestore();
+        view.dispose();
+      }
+    },
+  );
+
   it("rejects inconsistent manifests, wrong identities, and mismatched blob bytes before writing", async () => {
     const { cwd, service, create, preview, apply, options } = checkpointFixture();
     writeFile(cwd, "f", "old");
@@ -3132,6 +3165,111 @@ describe("file checkpoints shadow-Git store", () => {
     ).toMatchObject({ ok: false });
   });
 
+  it("rejects files newly ignored after preview and stale previews after pruning", async () => {
+    const { cwd, service, create, preview, apply } = checkpointFixture({ maxCheckpoints: 1 });
+    writeFile(cwd, "f", "old");
+    const handle = await create();
+    writeFile(cwd, "f", "new");
+    const view = await preview(handle.checkpointId);
+    writeFile(cwd, ".gitignore", "f\n");
+    expect(await applyRestore({ ...apply, preview: view, selectedPaths: ["f"] })).toMatchObject({
+      ok: false,
+      restored: [],
+    });
+    expect(fs.readFileSync(path.join(cwd, "f"), "utf8")).toBe("new");
+    view.dispose();
+    await create();
+    expect(
+      await previewRestore({ cwd, service, checkpointId: handle.checkpointId, ownerSessionId: null, sessions: [] }),
+    ).toMatchObject({ ok: false, reason: "not-found" });
+  });
+
+  it.runIf(process.platform === "linux")(
+    "keeps delete, recreate and cleanup bound to an open directory during swaps",
+    async () => {
+      const { cwd, service, create, preview, apply, tool } = checkpointFixture();
+      const outside = makeTempDir("sgy-cp-race-");
+      writeFile(cwd, "gone/file", "old");
+      writeFile(cwd, "remove/keep", "old");
+      const handle = await create();
+      fs.unlinkSync(path.join(cwd, "gone/file"));
+      writeFile(cwd, "remove/file", "new");
+      writeFile(outside, "file", "private");
+      await service.recordPostTurnEvidence({
+        cwd,
+        handle,
+        toolCalls: [{ ...tool, diffs: [{ path: "remove/file", oldText: null, newText: "new" }] }],
+        stopReason: "end_turn",
+      });
+      const view = await preview(handle.checkpointId);
+      function swap(dir: string) {
+        fs.renameSync(path.join(cwd, dir), path.join(cwd, dir + "-moved"));
+        fs.symlinkSync(outside, path.join(cwd, dir));
+      }
+      const unlink = fs.promises.unlink;
+      const link = fs.promises.link;
+      const deleting = vi.spyOn(fs.promises, "unlink").mockImplementationOnce(async (target) => {
+        swap("remove");
+        await unlink(target);
+      });
+      const recreating = vi.spyOn(fs.promises, "link").mockImplementationOnce(async (from, to) => {
+        swap("gone");
+        await link(from, to);
+      });
+      try {
+        const result = await applyRestore({ ...apply, preview: view, selectedPaths: ["remove/file", "gone/file"] });
+        expect(result.restored).toEqual(["remove/file", "gone/file"]);
+        expect(fs.readFileSync(path.join(outside, "file"), "utf8")).toBe("private");
+        expect(fs.readdirSync(path.join(cwd, "gone-moved"))).toEqual(["file"]);
+        expect(fs.readdirSync(path.join(cwd, "remove-moved"))).toEqual(["keep"]);
+      } finally {
+        deleting.mockRestore();
+        recreating.mockRestore();
+        view.dispose();
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "verifies temp identity, current bytes and owner again at replacement",
+    async () => {
+      const { cwd, service, preview, apply, create } = checkpointFixture();
+      writeFile(cwd, "f", "old");
+      const handle = await create();
+      writeFile(cwd, "f", "new");
+      const view = await preview(handle.checkpointId);
+      for (const change of ["temp", "owner", "content"]) {
+        let owned = true;
+        const guarded = {
+          ...service,
+          verifyShadowSnapshot: async (record: typeof view.record) => {
+            const valid = await service.verifyShadowSnapshot(record);
+            const tmp = fs.readdirSync(cwd).find((name) => name.startsWith(".sgy-restore-"));
+            if (tmp) {
+              if (change === "temp") {
+                fs.unlinkSync(path.join(cwd, tmp));
+                writeFile(cwd, tmp, "bad");
+              }
+              if (change === "owner") owned = false;
+              if (change === "content") writeFile(cwd, "f", "abc");
+            }
+            return valid;
+          },
+        };
+        expect(
+          await applyRestore({
+            ...apply,
+            preview: view,
+            service: guarded,
+            selectedPaths: ["f"],
+            isCurrent: () => owned,
+          }),
+        ).toMatchObject({ ok: false, restored: [] });
+        expect(fs.readFileSync(path.join(cwd, "f"), "utf8")).toBe(change === "content" ? "abc" : "new");
+      }
+      view.dispose();
+    },
+  );
   it.each(["--stage", "--others", "--ignored", "check-ignore", "ls-tree"])(
     "fails closed on %s discovery errors",
     async (operation) => {
@@ -4207,20 +4345,48 @@ describe("file checkpoints shadow-Git store", () => {
     expect(r2.failed.map((f) => f.path)).toContain("dir/gone.txt");
     expect(r2.failed.map((f) => f.path)).toContain("nest/a.txt");
 
-    // Mid-apply ownership change
-    let calls = 0;
-    const midAbort = await applyRestore({
-      service: svc2,
+    const applyOptions = {
       preview: p2.preview,
-      selectedPaths: ["dir/gone.txt"],
+      selectedPaths: ["hard.txt"],
       cwd: repo2,
       expectedOwnerSessionId: sid("s-1"),
       currentOwnerSessionId: () => sid("s-1"),
-      isCurrent: () => ++calls < 3,
       sessions: () => [],
       env: env2,
-    });
-    expect(midAbort).toMatchObject({ ok: false, reason: "partial-failure" });
+    };
+    expect(
+      await applyRestore({
+        ...applyOptions,
+        service: svc2,
+        expectedOwnerSessionId: sid("s-2"),
+        currentOwnerSessionId: () => sid("s-2"),
+      }),
+    ).toMatchObject({ reason: "owner-changed" });
+    for (const change of ["owner", "opt-in", "content"]) {
+      let current = sid("s-1");
+      let enabled = true;
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const service = {
+        ...svc2,
+        isEnabled: () => enabled,
+        readBlob: async (hash: string, oid: string) => {
+          started.resolve();
+          await release.promise;
+          return svc2.readBlob(hash, oid);
+        },
+      };
+      const pending = applyRestore({ ...applyOptions, service, currentOwnerSessionId: () => current });
+      await started.promise;
+      if (change === "owner") current = sid("s-2");
+      if (change === "opt-in") enabled = false;
+      if (change === "content") writeFile(repo2, "hard.txt", "newer");
+      release.resolve();
+      expect(await pending).toMatchObject({ ok: false, reason: "partial-failure", restored: [] });
+      expect(fs.readFileSync(path.join(repo2, "hard.txt"), "utf8")).toBe(
+        change === "content" ? "newer" : "after-hard\n",
+      );
+    }
     p2.preview.dispose();
 
     // Parser rejection on malformed JSON, tracked symlink exclusion, and win32 path normalization
