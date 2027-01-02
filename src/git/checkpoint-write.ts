@@ -15,22 +15,21 @@ function verifyTarget(target: string, expected: ExpectedDiskState, maxBytes: num
   const fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const file = fs.fstatSync(fd);
-    if (
-      !file.isFile() ||
-      file.ino !== st.ino ||
-      file.dev !== st.dev ||
-      file.size !== expected.size ||
-      (file.mode & 0o777) !== expected.permissions
-    )
-      throw new Error("File changed after preview");
-    const bytes = Buffer.allocUnsafe(file.size + 1);
-    const size = fs.readSync(fd, bytes, 0, bytes.length, null);
-    if (size !== file.size || createHash("sha256").update(bytes.subarray(0, size)).digest("hex") !== expected.sha256) {
-      throw new Error("File changed after preview");
-    }
+    if (!file.isFile() || file.ino !== st.ino || file.dev !== st.dev) throw new Error("File changed after preview");
+    verifyContents(fd, expected);
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function verifyContents(fd: number, expected: { size: number; sha256: string; permissions: number }) {
+  const file = fs.fstatSync(fd);
+  if (file.size !== expected.size || (file.mode & 0o7777) !== expected.permissions)
+    throw new Error("File changed after preview");
+  const bytes = Buffer.allocUnsafe(file.size + 1);
+  const size = fs.readSync(fd, bytes, 0, bytes.length, 0);
+  if (size !== file.size || createHash("sha256").update(bytes.subarray(0, size)).digest("hex") !== expected.sha256)
+    throw new Error("File changed after preview");
 }
 
 export async function writeCheckpointFile(
@@ -56,7 +55,7 @@ export async function writeCheckpointFile(
     const temp = path.join(parent, `.sgy-restore-${randomUUID()}.tmp`);
     const handle = await fs.promises.open(
       temp,
-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
       0o600,
     );
     let renamed = false;
@@ -71,6 +70,7 @@ export async function writeCheckpointFile(
       const live = fs.lstatSync(temp);
       if (original.ino !== live.ino || original.dev !== live.dev || live.nlink !== 1)
         throw new Error("Restore temporary file changed");
+      verifyContents(handle.fd, item.preEntry!);
       if (item.effect === "recreate") {
         await fs.promises.link(temp, target);
       } else {

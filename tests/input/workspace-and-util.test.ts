@@ -3387,7 +3387,7 @@ describe("file checkpoints shadow-Git store", () => {
       const handle = await create();
       writeFile(cwd, "f", "new");
       const view = await preview(handle.checkpointId);
-      for (const change of ["temp", "owner", "content"]) {
+      for (const change of ["temp", "owner", "rewrite", "chmod", "content"]) {
         let owned = true;
         const guarded = {
           ...service,
@@ -3399,6 +3399,8 @@ describe("file checkpoints shadow-Git store", () => {
                 fs.unlinkSync(path.join(cwd, tmp));
                 writeFile(cwd, tmp, "bad");
               }
+              if (change === "rewrite") writeFile(cwd, tmp, "bad");
+              if (change === "chmod") fs.chmodSync(path.join(cwd, tmp), 0o666);
               if (change === "owner") owned = false;
               if (change === "content") writeFile(cwd, "f", "abc");
             }
