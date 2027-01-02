@@ -18,7 +18,6 @@ Remove items when their PR merges. Keep live checks in [Manual tests](../../MANU
 
 ## 3. Everyday use
 
-- **[Launch options][launch].** Add `-c`/`--continue` for the latest session here and `-r`/`--resume <id>` for a specific session. Restore the saved folder and settings without creating a session. Follow with `--model`, `--effort`, `--mode` and `sgy "prompt"`. (Planned in [0.12.0](../plans/0.12.0.md).)
 - **Terminals.** Offer a transcript dump to native scrollback. See the [input](../../MANUAL-TESTS.html#input), [tmux](../../MANUAL-TESTS.html#tmux) and [macOS and Windows](../../MANUAL-TESTS.html#platforms) checks. (Planned in 0.10.0.)
 
 ## 4. Parallel sessions
@@ -27,7 +26,6 @@ After the [isolation checks](../../MANUAL-TESTS.html#worktrees) pass, add `/new 
 
 ## 5. Decisions for Joao
 
-- **[File checkpoints][restore].** Allow opt-in, local `/restore`? Preview each turn’s writes, preserve earlier edits, leave ambiguous files unselected and block restoration during active work in that checkout. Leave conversation history untouched. (Owner decision in [0.12.0](../plans/0.12.0.md).)
 - **Approvals.** Add `y` for allow once and `n` for reject? Match by option kind and keep the 250 ms guard. (Deferred from 0.11.0; currently `1`–`9` only.)
 - **Notifications.** Offer completion alerts for long turns when the session is hidden or the terminal is unfocused? (Deferred from 0.11.0; currently scoped to `waiting_approval`/`waiting_input`.)
 - **Keys.** Should Ctrl+C close an open overlay and interrupt a running turn in chat? Keep ← for Agents on an empty prompt? (Deferred from 0.11.0.)

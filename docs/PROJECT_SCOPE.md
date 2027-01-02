@@ -315,14 +315,16 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
   - Cross-OS testing uncovered case-insensitive APFS ranking in `/add-dir` directory suggestions and POSIX-only PATH/editor assumptions on Windows.
   - Authenticated live verification passed 10 of 11 routes (including `headless-lifecycle` and `agy-probe`), leaving `orchestrator-eval` (`blocked_input` on `step5-todo-readme` and `step5-celsius-cli`) and terminal-specific manual checks in `docs/MANUAL-TESTS.html` tracked in `PENDING.md`.
 
+### 0.12.0 — Daily CLI continuity, interactive `/diff`, `/export` and local `/restore`
+
+- **Checkpoint A (PR #30):** CLI launch continuity (`-c`/`--continue`, `-r`/`--resume [query]`, `--model`, `--effort`, `--mode`, positional initial prompt), `ResumePicker` local `pinned`/`archived` metadata with `Alt+P`/`Alt+A`/`Tab`, `/export [md|json|html]` and estimated `/context` breakdown with `c`/`f`/`x` actions. Reserves exact resume IDs even when only local metadata identifies an archived or excluded session. A pending picker load locks the selection until Esc or completion. In Agents, choosing another session, starting a new session, closing the pending row or leaving the view cancels later settings writes and activation. Exports follow transcript block order and mark gaps in retained tool output and diffs. Context estimates reuse completed counts while a reply streams.
+- **Checkpoint B (PR #31):** Pinned `/diff [ref]`, inline diff spans, split mode (`v` at >=140 columns), session-attributed filter (`f`), hunk quote-to-prompt (`a`), guarded `Space` stage/unstage and `Cancel`-focused `d` discard (amending the 0.4.0 read-only ruling; open and refresh stay read-only), `/review [base|staged|uncommitted]`, styled markdown table cells across grid/cards with shared search rows, stateful multiline syntax highlighter, and live elapsed seconds on active thoughts/tool rows without animation-rate preview rerenders.
+- **Checkpoint C (PR #32):** Opt-in `fileCheckpoints: false` in `config.json`, private bare shadow-Git store under `<stateDir>/checkpoints/<workspace-hash>/`, directory-bound `/proc/self/fd` containment across capture/evidence/preview/apply (fails closed off-Linux), exact raw content digests and permission preservation, overlap markers persisted across eviction, checkout-local coordination across primary/additional directories and keepalives, and two-step `/restore` overlay (`RestoreOverlay.tsx`). Local files only; ACP conversation history untouched.
+- **Difficulties:**
+  - Two Astra 6.3 high review rounds caught subtle shadow-Git isolation, ancestor symlink swap, lossy CR-sanitized evidence hashing, stale `write.lock`/abandoned pin, umask `002`, exact `maxFiles` temp-file counting, overlap expiration, and in-place temp-file verification issues.
+  - Cross-OS CI caught macOS `/var` -> `/private/var` symlink aliases and Windows short paths (`RUNNER~1`) affecting shadow-state checks, tool attribution, state exclusions, and Git config null-device paths (`/dev/null`).
+  - Live `agy` verification routes were selected via dry-run only and remain unexecuted in CI.
+
 ## Next
-
-Checkpoint A reserves exact resume IDs even when only local metadata identifies an archived or excluded session. A pending picker load locks the selection until Esc or completion. In Agents, choosing another session, starting a new session, closing the pending row or leaving the view cancels later settings writes and activation. Exports follow transcript block order and mark gaps in retained tool output and diffs. Context estimates reuse completed counts while a reply streams.
-
-Checkpoint B pins `/diff` comparisons to a commit until refresh. Git actions reject file and directory collisions on either side of a rename. Writes hold the index lock. Discard checks out only the validated index entry. Switching sessions closes the diff. Split view needs 140 columns. Resizing preserves the selected hunk. Session paths only reflect recorded tool edits, so the filter can miss changes or include other edits to the same file. Hunk quotes append a new-side range to the active draft.
-
-`/review` drafts a visible prompt for all local changes, index changes or the configured upstream merge base. The staged scope reads only the index against HEAD or the empty tree. It forks when available. Only user submission sends the draft.
-
-Transcript tables wrap formatted text before rendering grid or card rows. Search uses the visible table rows at the current transcript width. Code blocks reset multiline highlighting at each fence. Only live tool starts receive timestamps. Timed rows share the animation clock. Tool previews update on elapsed seconds while shimmer uses animation ticks.
 
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.
