@@ -14292,7 +14292,7 @@ describe("AcpClient pre-turn file checkpoints", () => {
 
   function makeRepo(): string {
     const dir = mkTmp("sgy-acp-cp-repo-");
-    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull };
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
     execFileSync("git", ["init", "-b", "main"], { cwd: dir, env });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, env });
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, env });
