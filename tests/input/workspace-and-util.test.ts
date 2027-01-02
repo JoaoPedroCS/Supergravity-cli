@@ -2918,6 +2918,23 @@ describe("file checkpoints shadow-Git store", () => {
     },
   );
 
+  it.runIf(isPosix)("keeps shadow Git private under a group-writable umask", async () => {
+    const { cwd, create, options } = checkpointFixture({ maxCheckpoints: 1 });
+    writeFile(cwd, "f", "one");
+    const old = process.umask(0o002);
+    try {
+      await create();
+      writeFile(cwd, "f", "two");
+      const handle = await create();
+      const repo = path.join(options.stateDir, "checkpoints", handle.workspaceHash, "repo.git");
+      for (const entry of fs.readdirSync(repo, { recursive: true, withFileTypes: true })) {
+        expect(fs.statSync(path.join(entry.parentPath, entry.name)).mode & 0o077).toBe(0);
+      }
+    } finally {
+      process.umask(old);
+    }
+  });
+
   it("never turns malformed summaries into eviction paths or trusts a manifest missing a pinned blob", async () => {
     const { cwd, service, options, create } = checkpointFixture({ maxCheckpoints: 1 });
     writeFile(cwd, "keep", "old");

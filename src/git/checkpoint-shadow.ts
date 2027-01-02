@@ -152,6 +152,7 @@ export async function ensureShadowRepo(paths: Paths, env: NodeJS.ProcessEnv, tim
     requireGitOk(
       await runGit([...SHADOW_GIT_ARGS, "init", "--bare", "--template=", "-b", "main", "."], {
         cwd,
+        privateFiles: true,
         env: scrubGitEnv(env),
         timeoutMs: timeLeft(),
         maxBytes: 256 * 1024,
@@ -172,6 +173,7 @@ export function runShadow(
   return inRepository(paths, false, (cwd) =>
     runGit([...SHADOW_GIT_ARGS, ...args], {
       cwd,
+      privateFiles: true,
       env: {
         ...scrubGitEnv(env),
         GIT_DIR: ".",
