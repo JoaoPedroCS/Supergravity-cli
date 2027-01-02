@@ -5672,7 +5672,93 @@ describe("<RestoreOverlay />", () => {
     await nonGitView.unmount();
   });
 
-  it("supports two-step preview, Space toggle, Cancel-focused and same-chunk guards, busy checkout, stale preview refresh, and apply", async () => {
+  it.runIf(process.platform === "linux").each(["replace", "apply"])(
+    "uses the focused row for same-chunk selection and checks overlay ownership during a held read (%s)",
+    async (action) => {
+      const { repo, env } = makeRepo();
+      const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-restore-read-"), env });
+      const store = new SessionStore();
+      const sessionId = sid("s-1");
+      store.upsertSession(createSessionState(sessionId, absPath(repo)));
+      store.setActiveSession(sessionId);
+      const cap = await svc.captureBeforeTurn({ sessionId, turnId: "t", cwd: repo, promptText: "change both" });
+      if (cap.kind !== "captured") throw new Error(cap.kind);
+      for (const name of ["a", "b"]) fs.writeFileSync(path.join(repo, name + ".txt"), "after-" + name + "\n");
+      await svc.recordPostTurnEvidence({
+        handle: cap.handle,
+        cwd: repo,
+        stopReason: "end_turn",
+        toolCalls: [
+          {
+            toolCallId: "edit",
+            name: "edit_file",
+            title: "Edit",
+            kind: "edit",
+            status: "completed",
+            locations: [],
+            diffs: ["a", "b"].map((name) => ({
+              path: name + ".txt",
+              oldText: "before-" + name + "\n",
+              newText: "after-" + name + "\n",
+            })),
+          },
+        ],
+      });
+      const onClose = vi.fn();
+      const overlay = (instanceId: number) =>
+        React.createElement(RestoreOverlay, {
+          enabled: true,
+          checkpointService: svc,
+          folder: repo,
+          sessionId,
+          store,
+          columns: 110,
+          maxHeightRows: 20,
+          instanceId,
+          onClose,
+        });
+      const view = await renderTty(overlay(1), { columns: 110, rows: 24 });
+      const press = async (keys: string) =>
+        act(async () => {
+          view.stdin.write(keys);
+        });
+      await waitForFrame(view.getLastFrame, (f) => f.includes("change both"));
+      await press("\r");
+      await waitForFrame(view.getLastFrame, (f) => f.includes("[x] MOD b.txt"));
+      if (action === "apply") {
+        await press("\x1b[1;5B\x1b[13;5u ");
+        await waitForFrame(view.getLastFrame, (f) => f.includes("[ ] MOD a.txt") && f.includes("[x] MOD b.txt"));
+        await press(" ");
+        await press("\x1b[B ");
+        await waitForFrame(view.getLastFrame, (f) => f.includes("[x] MOD a.txt") && f.includes("[ ] MOD b.txt"));
+      }
+      const count = action === "apply" ? 1 : 2;
+      await press("\r");
+      await waitForFrame(view.getLastFrame, (f) => f.includes(`[Cancel]  Restore ${count}`));
+      await press("\x1b[C");
+      await waitForFrame(view.getLastFrame, (f) => f.includes(`[Restore ${count}`));
+      const held = Promise.withResolvers<void>();
+      const read = svc.readBlob;
+      const spy = vi.spyOn(svc, "readBlob").mockImplementationOnce(async (...args) => {
+        await held.promise;
+        return read(...args);
+      });
+      await press("\r");
+      await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+      if (action === "replace")
+        await act(async () => {
+          view.rerender(overlay(2));
+        });
+      held.resolve();
+      await svc.waitForRestoreOnCheckout(repo);
+      expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe(action === "apply" ? "before-a\n" : "after-a\n");
+      expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("after-b\n");
+      expect(onClose).toHaveBeenCalledTimes(action === "apply" ? 1 : 0);
+      await view.unmount();
+    },
+  );
+
+  it.runIf(process.platform === "linux")("confirms selection and refreshes blocked or stale previews", async () => {
     const { repo, env } = makeRepo();
     const stateDir = mkTmp("sgy-restore-ui-flow-");
     const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });

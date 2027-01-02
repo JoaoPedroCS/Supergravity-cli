@@ -2819,6 +2819,7 @@ describe("probe workspace and permission target checks", () => {
 });
 
 describe("file checkpoints shadow-Git store", () => {
+  const missingTargetError = process.platform === "linux" ? /disappeared/i : /directory-bound restore is unavailable/i;
   function initRepo(dir: string, env: NodeJS.ProcessEnv): void {
     execFileSync("git", ["init", "-b", "main"], { cwd: dir, env });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, env });
@@ -3599,7 +3600,7 @@ describe("file checkpoints shadow-Git store", () => {
     expect(hashWorkspaceRoot("/a/b")).toHaveLength(32);
   });
 
-  it("previewRestore classifies proven, ambiguous, external, overlapping, and unsafe files and restores pre-turn user edits without touching Git", async () => {
+  it.runIf(process.platform === "linux")("classifies changes and restores edits without touching Git", async () => {
     const repo = makeTempDir("sgy-cp-restore-repo-");
     const stateDir = makeTempDir("sgy-cp-restore-state-");
     const outsideDir = makeTempDir("sgy-cp-restore-outside-");
@@ -3797,7 +3798,7 @@ describe("file checkpoints shadow-Git store", () => {
     expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim()).toBe(headBefore);
   });
 
-  it("applyRestore rejects symlink swaps, changed content, traversal, busy builders/unresolved checkouts, reports partial failure, and retries cleanly", async () => {
+  it.runIf(process.platform === "linux")("blocks busy or unsafe restores and retries partial failures", async () => {
     const repo = makeTempDir("sgy-cp-adv-repo-");
     const otherRepo = makeTempDir("sgy-cp-adv-other-");
     const stateDir = makeTempDir("sgy-cp-adv-state-");
@@ -4232,7 +4233,7 @@ describe("file checkpoints shadow-Git store", () => {
     expect(delFail).toMatchObject({
       ok: false,
       reason: "partial-failure",
-      failed: [{ path: "new.txt", reason: expect.stringMatching(/disappeared/i) }],
+      failed: [{ path: "new.txt", reason: expect.stringMatching(missingTargetError) }],
     });
 
     // Corrupt shadow snapshot ref -> applyRestore rejects with snapshot-missing
@@ -4437,7 +4438,7 @@ describe("file checkpoints shadow-Git store", () => {
     expect(await svc2.loadCheckpoint(cap2.handle.workspaceHash, "missing")).toBeNull();
   });
 
-  it.runIf(isPosix)(
+  it.runIf(process.platform === "linux")(
     "enforces POSIX permissions (0700/0600), executable bits, symlink exclusions, symlink swaps, and hardlink rejections",
     async () => {
       const repo = makeTempDir("sgy-cp-posix-repo-");

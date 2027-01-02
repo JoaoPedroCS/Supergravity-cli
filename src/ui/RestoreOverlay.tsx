@@ -17,6 +17,7 @@ import { Scrollbar } from "./Scrollbar.js";
 import { shortcutHints } from "./shortcuts.js";
 import { truncateCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 import { PickerFrame } from "./use-windowed-list.js";
 
 export interface RestoreOverlayProps {
@@ -65,7 +66,16 @@ function formatCheckpointRow(item: CheckpointSummary, compact: boolean): string 
   return compact ? `${time} · ${count} · ${snippet}` : `${time}  ${count.padEnd(11)}  ${snippet}`;
 }
 
-export function RestoreOverlay({
+export function RestoreOverlay(props: RestoreOverlayProps): React.JSX.Element {
+  return (
+    <RestoreInstance
+      key={JSON.stringify([props.instanceId, props.sessionId, props.folder, props.enabled])}
+      {...props}
+    />
+  );
+}
+
+function RestoreInstance({
   enabled,
   checkpointService,
   folder,
@@ -117,7 +127,7 @@ export function RestoreOverlay({
     | { kind: "error"; generation: number; message: string }
   >({ kind: "idle", generation: 0 });
   const previewRef = useRef<RestorePreview | null>(null);
-  const [fileIndex, setFileIndex] = useState(0);
+  const [fileIndex, readFileIndex, setFileIndex] = useChunkSafeState(0);
   const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(() => new Set());
   const [confirm, setConfirm] = useState<"cancel" | "confirm" | null>(null);
   const [notice, setNotice] = useState<string>("");
@@ -190,7 +200,18 @@ export function RestoreOverlay({
     return () => {
       live = false;
     };
-  }, [enabled, checkpointService, folder, step, activeCheckpoint, generation, store, current, disposePreview]);
+  }, [
+    enabled,
+    checkpointService,
+    folder,
+    step,
+    activeCheckpoint,
+    generation,
+    store,
+    current,
+    disposePreview,
+    setFileIndex,
+  ]);
 
   const items = listState.kind === "ready" && listState.generation === generation ? listState.items : [];
   const clampedListIndex = Math.min(listIndex, Math.max(0, items.length - 1));
@@ -216,7 +237,7 @@ export function RestoreOverlay({
       cwd: folder,
       expectedOwnerSessionId: ownerRef.current,
       currentOwnerSessionId: () => store.getActiveSessionId(),
-      isCurrent: current,
+      isCurrent: () => current() && !closedRef.current && previewRef.current === preview,
       sessions: () => store.listSessions(),
       getLocalTitle: (id) => store.getSessionLocalMeta(id)?.title,
     }).then(
@@ -297,6 +318,7 @@ export function RestoreOverlay({
         return;
       }
 
+      if (!isPlainKey(key)) return;
       if (step === "list") {
         if (key.upArrow || key.downArrow) {
           const delta = key.upArrow ? -1 : 1;
@@ -330,16 +352,18 @@ export function RestoreOverlay({
         setFileIndex((prev) => Math.max(0, Math.min(previewFiles.length - 1, prev + delta)));
         return;
       }
-      if (!isRepeat && !transitioningRef.current && isPlainKey(key) && input === " " && focusedFile) {
-        if (!focusedFile.selectable) {
-          setNotice(stripTerminalControls(focusedFile.reason));
+      if (!transitioningRef.current && input === " ") {
+        const file = previewFiles[readFileIndex()];
+        if (!file) return;
+        if (!file.selectable) {
+          setNotice(stripTerminalControls(file.reason));
           return;
         }
         setNotice("");
         setSelectedPaths((prev) => {
           const next = new Set(prev);
-          if (next.has(focusedFile.path)) next.delete(focusedFile.path);
-          else next.add(focusedFile.path);
+          if (next.has(file.path)) next.delete(file.path);
+          else next.add(file.path);
           return next;
         });
         return;
