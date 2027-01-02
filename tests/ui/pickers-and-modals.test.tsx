@@ -43,10 +43,12 @@ import {
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { ContextPanel } from "../../src/ui/ContextPanel.js";
+import { buildDiffDocument, buildSplitDiffDocument } from "../../src/ui/diff-view.js";
+import { resolveModelTheme } from "../../src/ui/theme.js";
 import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import { SCROLLBAR_THUMB_CHAR, SCROLLBAR_TRACK_CHAR } from "../../src/ui/Scrollbar.js";
 import { ToolCallViewer } from "../../src/ui/ToolCallViewer.js";
-import { clampTop, PAGER_START, resolvePagerDocument, WrappedDocument } from "../../src/ui/tool-call-view.js";
+import { pageRows, clampTop, PAGER_START, resolvePagerDocument, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
@@ -4611,6 +4613,175 @@ describe("/diff overlay", () => {
       tty.stdin.write(keys);
     });
   };
+
+  it("retains wide styled changes through pager wraps and split rows", () => {
+    const theme = resolveModelTheme("", undefined, { colorMode: "truecolor" });
+    const patch: FileDiff = {
+      kind: "patch",
+      hunks: [
+        {
+          header: "@@ -1 +1 @@",
+          lines: [
+            { kind: "del", oldNo: 1, text: "let 界 = '👩‍💻'" },
+            { kind: "add", newNo: 1, text: "let 界 = '👨‍💻'" },
+          ],
+        },
+      ],
+    };
+    for (const { lines } of [
+      buildDiffDocument(patch, "code.ts", theme),
+      buildSplitDiffDocument(patch, "code.ts", theme, 35),
+    ]) {
+      const doc = new WrappedDocument(lines, 9);
+      const rows = pageRows(doc, PAGER_START, 100);
+      expect(rows.map((r) => r.text).join("")).toBe(lines.map((l) => l.text).join(""));
+      for (const row of rows) {
+        if (row.spans) expect(row.spans.map((s) => s.text).join("")).toBe(row.text);
+        expect(cellWidth(row.text)).toBeLessThanOrEqual(9);
+      }
+      expect(rows.flatMap((r) => r.spans ?? []).some((s) => s.bold)).toBe(true);
+    }
+  });
+
+  it("includes active and completed tool paths while filtering out unrelated files", async () => {
+    const entry = (name: string, active: boolean): TranscriptEntry => ({
+      id: name,
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls: [
+        {
+          name: "edit",
+          toolCallId: name,
+          title: name,
+          status: "completed",
+          locations: [],
+          ...(active
+            ? { diffPaths: ["./new.txt"] }
+            : { diffs: [{ path: "/work/repo/a.txt", oldText: null, newText: "x" }] }),
+        },
+      ],
+    });
+    const session = modelSession({
+      cwd: absPath("/work/repo"),
+      entries: [entry("old", false)],
+      activeTurn: entry("live", true),
+    });
+    const reader = readerFor({ ...REPO, files: [...FILES, { ...FILES[0]!, path: "other.txt" }] });
+    const tty = await renderTty(
+      <DiffOverlay
+        folder="/work/repo"
+        session={session}
+        columns={120}
+        maxHeightRows={20}
+        reader={reader}
+        onClose={vi.fn()}
+      />,
+      { columns: 120, rows: 24 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("other.txt"));
+    await press(tty, "f");
+    await waitForFrame(
+      tty.getLastFrame,
+      (f) => f.includes("incomplete") && f.includes("a.txt") && f.includes("new.txt") && !f.includes("other.txt"),
+    );
+    await tty.unmount();
+  });
+
+  it.each(["resize", "toggle"])("keeps the scrolled hunk across a split %s", async (change) => {
+    const quote = vi.fn(() => true);
+    const reader = readerFor(REPO);
+    const changes = (start: number, count: number) => ({
+      header: `@@ -${start},${count} +${start},${count} @@`,
+      lines: [
+        ...Array.from({ length: count }, (_, i) => ({
+          kind: "del" as const,
+          oldNo: start + i,
+          text: "before-" + (start + i),
+        })),
+        ...Array.from({ length: count }, (_, i) => ({
+          kind: "add" as const,
+          newNo: start + i,
+          text: "after-" + (start + i),
+        })),
+      ],
+    });
+    reader.readDiff = async () => ({ kind: "patch", hunks: [changes(1, 6), changes(90, 12)] });
+    const element = (columns: number) => (
+      <DiffOverlay
+        folder="/work/repo"
+        columns={columns}
+        maxHeightRows={14}
+        reader={reader}
+        onQuote={quote}
+        onClose={vi.fn()}
+      />
+    );
+    const tty = await renderTty(element(140), { columns: 140, rows: 24 });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("before-1"));
+    await press(tty, "v");
+    await waitForFrame(tty.getLastFrame, (f) => /before-1.*│.*after-1/.test(f));
+    await press(tty, "\r");
+    await press(tty, "n");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("hunk 2/2"));
+    await press(tty, "\u001b[B");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("before-90") && !f.includes("@@ -90"));
+    if (change === "resize") await act(async () => tty.rerender(element(139)));
+    else await press(tty, "v");
+    await waitForFrame(tty.getLastFrame, (f) => !/before-90.*│.*after-90/.test(f));
+    const frame = tty.getLastFrame();
+    await press(tty, "a");
+    expect(quote).toHaveBeenCalledExactlyOnceWith("@a.txt#L90-101");
+    expect(frame).toContain("before-90");
+    expect(frame).not.toContain("@@ -90");
+    await tty.unmount();
+  });
+
+  it("switches split at 140, falls back at 139 and quotes the selected new range once", async () => {
+    const quote = vi.fn(() => true),
+      close = vi.fn();
+    const reader = readerFor(REPO);
+    reader.readDiff = async () => ({
+      kind: "patch",
+      hunks: [
+        {
+          ...hunk(1, "staged-one"),
+          lines: [
+            { kind: "del", oldNo: 1, text: "line 1" },
+            { kind: "add", newNo: 1, text: "line 1 staged-one" },
+          ],
+        },
+        hunk(80, "staged-two"),
+      ],
+    });
+    const element = (columns: number) => (
+      <DiffOverlay
+        folder="/work/repo"
+        columns={columns}
+        maxHeightRows={20}
+        reader={reader}
+        onQuote={quote}
+        onClose={close}
+      />
+    );
+    const tty = await renderTty(element(140), { columns: 140, rows: 24 });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("staged-one"));
+    await press(tty, "f");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("incomplete") && f.includes("No changes"));
+    await press(tty, "f");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("staged-one"));
+    await press(tty, "v");
+    await waitForFrame(tty.getLastFrame, (f) => /line 1.*│.*line 1/.test(f));
+    await press(tty, "n");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("hunk 2/2"));
+    await act(async () => tty.rerender(element(139)));
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("hunk 2/2") && !/line 1.*│.*line 1/.test(f));
+    await press(tty, "a");
+    await press(tty, "a");
+    expect(quote).toHaveBeenCalledExactlyOnceWith("@a.txt#L80-81");
+    expect(close).toHaveBeenCalledOnce();
+    await tty.unmount();
+  });
 
   it("moves between files, opens the staged and unstaged diffs of one file separately, jumps hunks and closes on Esc", async () => {
     const onClose = vi.fn();

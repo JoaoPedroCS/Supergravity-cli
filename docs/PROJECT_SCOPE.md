@@ -56,7 +56,7 @@ What sgy is, what it refuses to be and why, then what each version shipped and w
 | Non-TTY runs exit 2 | Needs raw mode and the alternate screen | Piping `sgy` fails |
 | Mid-session Custom Orchestrator applies to new sessions only (0.2.1) | The open session can't get `delegate_task` without a re-attach | User must open a new session |
 | Native `invoke_subagent` is never blocked | agy has no switch; only the tool description steers the Planner | Planner may still use native subagents |
-| `/diff` is local and read-only (0.4.0) | Native agy has `/diff` but 1.5.25 doesn't advertise it over ACP; a local command shadows an advertised one of the same name | A future advertised agy `/diff` isn't reachable as `/diff` (rename ours then); work-tree sides of files under a configured Git filter aren't shown, since the filter would run a program; files whose names aren't valid UTF-8 are listed but not shown |
+| `/diff` stays local. Opening, preview and refresh are read-only. Space stages or unstages one selection. Discard requires explicit confirmation with Cancel focused and restores only tracked unstaged changes from the index. Ref comparisons stay read-only (0.4.0 amended for 0.12.0) | Native agy has `/diff` but 1.5.25 doesn't advertise it over ACP; a local command shadows an advertised one of the same name | A future advertised agy `/diff` isn't reachable as `/diff` (rename ours then); work-tree sides of files under a configured Git filter aren't shown, since the filter would run a program; files whose names aren't valid UTF-8 are listed but not shown |
 
 ## Deferred
 - `/native`: close the session, leave the alternate screen, run `agy --conversation <id>`, then reload on return.
@@ -318,5 +318,11 @@ Built in batches (commits `c1e9535`..`753765b`, PRs #1–#5), published to npm b
 ## Next
 
 Checkpoint A reserves exact resume IDs even when only local metadata identifies an archived or excluded session. A pending picker load locks the selection until Esc or completion. In Agents, choosing another session, starting a new session, closing the pending row or leaving the view cancels later settings writes and activation. Exports follow transcript block order and mark gaps in retained tool output and diffs. Context estimates reuse completed counts while a reply streams.
+
+Checkpoint B pins `/diff` comparisons to a commit until refresh. Git actions reject file and directory collisions on either side of a rename. Writes hold the index lock. Discard checks out only the validated index entry. Switching sessions closes the diff. Split view needs 140 columns. Resizing preserves the selected hunk. Session paths only reflect recorded tool edits, so the filter can miss changes or include other edits to the same file. Hunk quotes append a new-side range to the active draft.
+
+`/review` drafts a visible prompt for all local changes, index changes or the configured upstream merge base. The staged scope reads only the index against HEAD or the empty tree. It forks when available. Only user submission sends the draft.
+
+Transcript tables wrap formatted text before rendering grid or card rows. Search uses the visible table rows at the current transcript width. Code blocks reset multiline highlighting at each fence. Only live tool starts receive timestamps. Timed rows share the animation clock. Tool previews update on elapsed seconds while shimmer uses animation ticks.
 
 Planned versions live in `docs/workflow/plans/`. When a version ships, add its entry above.

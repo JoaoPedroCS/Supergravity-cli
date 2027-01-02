@@ -152,6 +152,7 @@ export interface OverlayHostProps {
   editDraft?: EditDraft;
   agentsDraftBinding?: DraftBinding;
   agentsStashRef?: React.RefObject<DraftSnapshot | null>;
+  appendText?: (text: string) => boolean;
   handlers: OverlayHandlers;
 }
 
@@ -188,6 +189,7 @@ function OverlayHostContent({
   editDraft,
   agentsDraftBinding,
   agentsStashRef,
+  appendText,
   handlers,
 }: OverlayHostProps): React.JSX.Element {
   noteRender("overlay");
@@ -378,6 +380,15 @@ function OverlayHostContent({
     case "diff":
       return (
         <LazyDiffOverlay
+          key={overlay.instanceId}
+          instanceId={overlay.instanceId}
+          session={store.getActiveSession()}
+          baseRef={overlay.baseRef}
+          isCurrent={() =>
+            store.getActiveSessionId() === session?.sessionId &&
+            (handlers.isCurrentOverlay?.(overlay.instanceId) ?? true)
+          }
+          onQuote={(text) => appendText?.(text) ?? false}
           folder={session?.cwd || launchFolder}
           columns={columns}
           maxHeightRows={overlayBudgetRows}

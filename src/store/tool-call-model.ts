@@ -712,6 +712,7 @@ export function parseToolCall(update: Record<string, unknown>, existing?: ToolCa
     ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
     ...(subagent !== undefined ? { subagent } : {}),
     ...(subagentHints !== undefined ? { subagentHints } : {}),
+    ...(existing?.startedAt !== undefined ? { startedAt: existing.startedAt } : {}),
     ...(existing?.local ? { local: true } : {}),
     ...(existing?.interrupted ? { interrupted: true } : {}),
   };

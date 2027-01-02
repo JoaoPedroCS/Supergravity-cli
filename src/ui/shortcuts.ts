@@ -278,6 +278,11 @@ export const SHORTCUTS = {
   diffBack: { keys: KEYS.left, action: "Return to the changed files", terms: "diff changes", hint: "files" },
   diffOpen: { keys: KEYS.enter, action: "Open the file's diff", terms: "diff changes", hint: "diff" },
   diffHunk: { keys: "n/p", action: "Next / previous hunk", terms: "diff changes hunk", hint: "hunk" },
+  diffSplit: { keys: "v", hint: "split", action: "Toggle split view at 140 columns" },
+  diffFilter: { keys: "f", hint: "session", action: "Filter by session tool paths (incomplete)" },
+  diffQuote: { keys: "a", hint: "quote", action: "Append hunk range to prompt" },
+  diffStage: { keys: "Space", hint: "stage/unstage", action: "Stage or unstage selected file" },
+  diffDiscard: { keys: "d", hint: "discard", action: "Confirm discard of unstaged changes against the index" },
   diffReload: { keys: "r", action: "Reload the changes", terms: "diff refresh", hint: "reload" },
   diffClose: { keys: KEYS.esc, action: "Close the changes view", terms: "diff", hint: "close" },
 } as const satisfies Record<string, Shortcut>;
@@ -358,7 +363,22 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   { title: "Lists and pickers", ids: ["listMove", "listJump", "listChoose", "listQuickPick", "settingsTabs"] },
   { title: "Agents view", ids: ["agentsNavigate", "agentsOpen", "agentsCancel", "agentsClose", "agentsBack"] },
   { title: "Tool call viewer (/view)", ids: ["viewScroll", "viewCalls", "viewCopy", "viewQuote", "viewClose"] },
-  { title: "Changes (/diff)", ids: ["diffFiles", "diffOpen", "diffBack", "diffHunk", "diffReload", "diffClose"] },
+  {
+    title: "Changes (/diff)",
+    ids: [
+      "diffFiles",
+      "diffOpen",
+      "diffBack",
+      "diffHunk",
+      "diffSplit",
+      "diffFilter",
+      "diffQuote",
+      "diffStage",
+      "diffDiscard",
+      "diffReload",
+      "diffClose",
+    ],
+  },
 ];
 
 export function shortcutHints(...ids: readonly ShortcutId[]): KeyHint[] {

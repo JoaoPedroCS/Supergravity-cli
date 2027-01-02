@@ -1,4 +1,5 @@
 import path from "node:path";
+import { KEYWORDS, LANG_ALIASES, BUILTIN_TYPES, type HighlightLang } from "./syntax-languages.js";
 import type { SemanticPalette } from "./semantic-colors.js";
 import type { ColorMode } from "./theme.js";
 
@@ -10,391 +11,14 @@ export interface HighlightToken {
   readonly text: string;
 }
 
-export type HighlightLang =
-  "js" | "python" | "shell" | "json" | "systems" | "config" | "sql" | "web" | "diff" | "plain";
+export type { HighlightLang };
+interface HighlightState {
+  inBlockComment: boolean;
+  delimiter?: string;
+}
 
-const LANG_ALIASES: Readonly<Record<string, HighlightLang>> = {
-  ts: "js",
-  tsx: "js",
-  typescript: "js",
-  js: "js",
-  jsx: "js",
-  javascript: "js",
-  mjs: "js",
-  cjs: "js",
-  py: "python",
-  python: "python",
-  sh: "shell",
-  bash: "shell",
-  zsh: "shell",
-  shell: "shell",
-  json: "json",
-  jsonc: "json",
-  go: "systems",
-  golang: "systems",
-  rs: "systems",
-  rust: "systems",
-  c: "systems",
-  h: "systems",
-  cpp: "systems",
-  cc: "systems",
-  cxx: "systems",
-  hpp: "systems",
-  java: "systems",
-  yaml: "config",
-  yml: "config",
-  toml: "config",
-  sql: "sql",
-  css: "web",
-  scss: "web",
-  html: "web",
-  xml: "web",
-  svg: "web",
-  diff: "diff",
-  patch: "diff",
-};
-
-const KEYWORDS: Readonly<Record<Exclude<HighlightLang, "plain" | "diff" | "json">, ReadonlySet<string>>> = {
-  js: new Set([
-    "async",
-    "await",
-    "break",
-    "case",
-    "catch",
-    "class",
-    "const",
-    "continue",
-    "debugger",
-    "default",
-    "delete",
-    "do",
-    "else",
-    "enum",
-    "export",
-    "extends",
-    "false",
-    "finally",
-    "for",
-    "from",
-    "function",
-    "if",
-    "implements",
-    "import",
-    "in",
-    "instanceof",
-    "interface",
-    "let",
-    "new",
-    "null",
-    "of",
-    "private",
-    "protected",
-    "public",
-    "readonly",
-    "return",
-    "static",
-    "super",
-    "switch",
-    "this",
-    "throw",
-    "true",
-    "try",
-    "type",
-    "typeof",
-    "undefined",
-    "var",
-    "void",
-    "while",
-    "yield",
-    "as",
-    "is",
-    "keyof",
-    "satisfies",
-  ]),
-  python: new Set([
-    "and",
-    "as",
-    "assert",
-    "async",
-    "await",
-    "break",
-    "class",
-    "continue",
-    "def",
-    "del",
-    "elif",
-    "else",
-    "except",
-    "False",
-    "finally",
-    "for",
-    "from",
-    "global",
-    "if",
-    "import",
-    "in",
-    "is",
-    "lambda",
-    "None",
-    "nonlocal",
-    "not",
-    "or",
-    "pass",
-    "raise",
-    "return",
-    "True",
-    "try",
-    "while",
-    "with",
-    "yield",
-    "match",
-    "case",
-  ]),
-  shell: new Set([
-    "if",
-    "then",
-    "else",
-    "elif",
-    "fi",
-    "for",
-    "in",
-    "do",
-    "done",
-    "while",
-    "until",
-    "case",
-    "esac",
-    "function",
-    "return",
-    "local",
-    "export",
-    "readonly",
-    "unset",
-    "shift",
-    "exit",
-    "true",
-    "false",
-    "source",
-    "echo",
-    "cd",
-    "set",
-  ]),
-  systems: new Set([
-    "auto",
-    "bool",
-    "break",
-    "case",
-    "catch",
-    "char",
-    "class",
-    "const",
-    "continue",
-    "crate",
-    "default",
-    "defer",
-    "do",
-    "double",
-    "else",
-    "enum",
-    "extern",
-    "false",
-    "final",
-    "float",
-    "fn",
-    "for",
-    "func",
-    "go",
-    "goto",
-    "if",
-    "impl",
-    "import",
-    "in",
-    "inline",
-    "int",
-    "interface",
-    "let",
-    "long",
-    "loop",
-    "map",
-    "match",
-    "mod",
-    "mut",
-    "namespace",
-    "new",
-    "nil",
-    "null",
-    "package",
-    "private",
-    "protected",
-    "pub",
-    "public",
-    "range",
-    "ref",
-    "return",
-    "select",
-    "self",
-    "Self",
-    "short",
-    "signed",
-    "sizeof",
-    "static",
-    "struct",
-    "super",
-    "switch",
-    "template",
-    "this",
-    "throw",
-    "trait",
-    "true",
-    "try",
-    "type",
-    "typedef",
-    "typename",
-    "unsigned",
-    "unsafe",
-    "use",
-    "using",
-    "var",
-    "virtual",
-    "void",
-    "volatile",
-    "where",
-    "while",
-  ]),
-  config: new Set(["true", "false", "null", "yes", "no", "on", "off"]),
-  sql: new Set([
-    "SELECT",
-    "FROM",
-    "WHERE",
-    "INSERT",
-    "INTO",
-    "VALUES",
-    "UPDATE",
-    "SET",
-    "DELETE",
-    "CREATE",
-    "TABLE",
-    "INDEX",
-    "DROP",
-    "ALTER",
-    "ADD",
-    "JOIN",
-    "LEFT",
-    "RIGHT",
-    "INNER",
-    "OUTER",
-    "ON",
-    "AS",
-    "AND",
-    "OR",
-    "NOT",
-    "NULL",
-    "IS",
-    "IN",
-    "LIKE",
-    "ORDER",
-    "BY",
-    "GROUP",
-    "HAVING",
-    "LIMIT",
-    "OFFSET",
-    "DISTINCT",
-    "UNION",
-    "ALL",
-    "CASE",
-    "WHEN",
-    "THEN",
-    "ELSE",
-    "END",
-    "ASC",
-    "DESC",
-    "PRIMARY",
-    "KEY",
-    "FOREIGN",
-    "REFERENCES",
-    "DEFAULT",
-    "TRUE",
-    "FALSE",
-  ]),
-  web: new Set([
-    "import",
-    "from",
-    "media",
-    "keyframes",
-    "supports",
-    "important",
-    "none",
-    "auto",
-    "inherit",
-    "initial",
-    "flex",
-    "grid",
-    "block",
-    "inline",
-    "solid",
-  ]),
-};
-
-const BUILTIN_TYPES = new Set([
-  "string",
-  "number",
-  "boolean",
-  "bigint",
-  "symbol",
-  "never",
-  "unknown",
-  "any",
-  "object",
-  "Promise",
-  "Array",
-  "Map",
-  "Set",
-  "Record",
-  "Partial",
-  "Required",
-  "Readonly",
-  "Omit",
-  "Pick",
-  "Error",
-  "Date",
-  "RegExp",
-  "Buffer",
-  "Uint8Array",
-  "int",
-  "float",
-  "str",
-  "list",
-  "dict",
-  "tuple",
-  "set",
-  "bytes",
-  "bool",
-  "i8",
-  "i16",
-  "i32",
-  "i64",
-  "u8",
-  "u16",
-  "u32",
-  "u64",
-  "usize",
-  "isize",
-  "f32",
-  "f64",
-  "Vec",
-  "Option",
-  "Result",
-  "String",
-  "Box",
-  "Arc",
-  "Mutex",
-  "size_t",
-  "uint32_t",
-]);
-
-interface CachedLineResult {
+interface CachedLineResult extends HighlightState {
   readonly tokens: readonly HighlightToken[];
-  readonly inBlockComment: boolean;
 }
 
 const MAX_CACHE_ENTRIES = 4000;
@@ -412,7 +36,7 @@ function cacheSet(key: string, value: CachedLineResult): void {
 
 export function normalizeHighlightLang(tag: string): HighlightLang {
   const clean = tag.trim().toLowerCase().replace(/^\./, "").split(/\s+/)[0] ?? "";
-  return LANG_ALIASES[clean] ?? "plain";
+  return Object.hasOwn(LANG_ALIASES, clean) ? LANG_ALIASES[clean]! : "plain";
 }
 
 export function langFromFilePath(filePath: string): string {
@@ -509,16 +133,19 @@ function readQuoted(line: string, start: number, quote: string): number {
 function tokenizeLineUncached(
   line: string,
   lang: Exclude<HighlightLang, "plain" | "diff">,
-  inBlockComment: boolean,
+  state: HighlightState,
 ): CachedLineResult {
   const tokens: HighlightToken[] = [];
   const len = line.length;
   let i = 0;
-  let blockComment = inBlockComment;
+  let blockComment = state.inBlockComment;
+  let delimiter = state.delimiter;
+  if (lang === "markdown" && /^\s*(?:#{1,6} |>|[-*+] |\x60{3})/.test(line))
+    return { tokens: [{ kind: "keyword", text: line }], inBlockComment: false };
 
   const hasCBlockComments = lang === "js" || lang === "systems" || lang === "web" || lang === "sql" || lang === "json";
   const hasSlashLineComment = lang === "js" || lang === "systems" || lang === "json";
-  const hasHashComment = lang === "python" || lang === "shell" || lang === "config";
+  const hasHashComment = lang === "ruby" || lang === "python" || lang === "shell" || lang === "config";
   const hasDashComment = lang === "sql";
 
   while (i < len) {
@@ -536,6 +163,27 @@ function tokenizeLineUncached(
 
     const ch = line[i]!;
     const next = line[i + 1];
+
+    const quote =
+      delimiter ??
+      (lang === "js" && ch === "`"
+        ? ch
+        : lang === "python" && (ch === "'" || ch === '"') && line.startsWith(ch.repeat(3), i)
+          ? ch.repeat(3)
+          : undefined);
+    if (quote) {
+      let end = i + (delimiter ? 0 : quote.length);
+      while (end < len && !line.startsWith(quote, end)) end += line[end] === "\\" ? 2 : 1;
+      if (end >= len) {
+        pushToken(tokens, "string", line.slice(i));
+        return { tokens, inBlockComment: false, delimiter: quote };
+      }
+      end += quote.length;
+      pushToken(tokens, "string", line.slice(i, end));
+      i = end;
+      delimiter = undefined;
+      continue;
+    }
 
     if (hasCBlockComments && ch === "/" && next === "*") {
       const end = line.indexOf("*/", i + 2);
@@ -557,7 +205,7 @@ function tokenizeLineUncached(
       return { tokens, inBlockComment: false };
     }
 
-    if (ch === '"' || ch === "'" || (lang === "js" && ch === "`")) {
+    if (ch === '"' || ch === "'") {
       const end = readQuoted(line, i, ch);
       const text = line.slice(i, end);
       if (lang === "json" && ch === '"') {
@@ -639,8 +287,12 @@ function tokenizeLineUncached(
 }
 
 export function tokenizeCodeLine(line: string, lang: HighlightLang, inBlockComment = false): CachedLineResult {
+  return tokenizeState(line, lang, { inBlockComment });
+}
+function tokenizeState(line: string, lang: HighlightLang, state: HighlightState): CachedLineResult {
+  const { inBlockComment } = state;
   if (line.length === 0) {
-    return { tokens: [], inBlockComment };
+    return { tokens: [], inBlockComment, ...(state.delimiter ? { delimiter: state.delimiter } : {}) };
   }
   if (lang === "plain") {
     return { tokens: [{ kind: "plain", text: line }], inBlockComment: false };
@@ -648,13 +300,13 @@ export function tokenizeCodeLine(line: string, lang: HighlightLang, inBlockComme
   if (lang === "diff") {
     return { tokens: tokenizeDiffLine(line), inBlockComment: false };
   }
-  const key = `${lang}\0${inBlockComment ? 1 : 0}\0${line}`;
+  const key = `${state.delimiter ?? ""}:${lang}\0${inBlockComment ? 1 : 0}\0${line}`;
   const hit = lineCache.get(key);
   if (hit) {
     return hit;
   }
-  const computed = tokenizeLineUncached(line, lang, inBlockComment);
-  cacheSet(key, computed);
+  const computed = tokenizeLineUncached(line, lang, state);
+  if (line.length <= 8192) cacheSet(key, computed);
   return computed;
 }
 
@@ -668,10 +320,10 @@ export function tokenizeCodeLines(
     return lines.map((line) => (line.length > 0 ? [{ kind: "plain", text: line }] : []));
   }
   const out: (readonly HighlightToken[])[] = [];
-  let inBlockComment = false;
+  let state: HighlightState = { inBlockComment: false };
   for (const line of lines) {
-    const res = tokenizeCodeLine(line, lang, inBlockComment);
-    inBlockComment = res.inBlockComment;
+    const res = tokenizeState(line, lang, state);
+    state = res;
     out.push(res.tokens);
   }
   return out;

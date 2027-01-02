@@ -555,7 +555,10 @@ export function transitionInteraction(
   switch (event.kind) {
     case "reconcile": {
       let nextOverlay = state.overlay;
-      if (nextOverlay !== null && doesOverlayYield(nextOverlay, facts)) {
+      if (
+        (nextOverlay?.kind === "diff" && state.sessionId !== facts.sessionId) ||
+        (nextOverlay !== null && doesOverlayYield(nextOverlay, facts))
+      ) {
         nextOverlay = null;
       } else if (
         state.sessionId !== null &&

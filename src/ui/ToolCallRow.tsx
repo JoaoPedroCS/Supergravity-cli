@@ -1,3 +1,5 @@
+import { useAnimationTick, type AnimationClock } from "./animation-clock.js";
+import { elapsedText } from "./ThinkingIndicator.js";
 import path from "node:path";
 import React, { memo } from "react";
 import { Box, Text } from "ink";
@@ -317,7 +319,14 @@ export function fittedToolHeader(
   const added = diffPreview?.added ? `+${diffPreview.added}` : "";
   const removed = diffPreview?.removed ? `−${diffPreview.removed}` : "";
   const exitText = toolCall.exitCode || (toolCall.local && toolCall.exitCode === 0) ? `exit ${toolCall.exitCode}` : "";
-  const statusWord = toolCall.local && toolCall.interrupted ? "stopped" : (toolCallStatusWord(toolCall) ?? "");
+  const outcome = toolCallOutcome(toolCall);
+  const elapsed =
+    toolCall.startedAt !== undefined && (outcome === "running" || outcome === "pending")
+      ? elapsedText(toolCall.startedAt)
+      : "";
+  const statusWord = [toolCall.local && toolCall.interrupted ? "stopped" : toolCallStatusWord(toolCall), elapsed]
+    .filter(Boolean)
+    .join(" ");
   const suffix = [added, removed, exitText, statusWord].filter((part) => part.length > 0);
   const prefixWidth = cellWidth(`${style.statusIcon} ${style.glyph ? `${style.glyph} ` : ""}`);
   const suffixWidth = suffix.length > 0 ? 1 + cellWidth(suffix.join(" ")) : 0;
@@ -420,6 +429,7 @@ export function toolCallPlainLines(
 }
 
 export const ToolCallPill = memo(function ToolCallPill({
+  clock,
   toolCall,
   workspaceRoot,
   fileIcons,
@@ -428,6 +438,7 @@ export const ToolCallPill = memo(function ToolCallPill({
   width,
 }: {
   toolCall: ToolCallRecord;
+  clock?: AnimationClock | undefined;
   workspaceRoot?: string;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
@@ -435,6 +446,8 @@ export const ToolCallPill = memo(function ToolCallPill({
   width: number;
 }): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
+  const outcome = toolCallOutcome(toolCall);
+  useAnimationTick(false, clock, outcome === "running" || outcome === "pending" ? toolCall.startedAt : undefined);
   const row = toolRowModel(toolCall, width, {
     workspaceRoot,
     fileIcons,

@@ -81,6 +81,7 @@ export interface PromptInputHandle {
   clear(options?: { stash?: boolean }): boolean;
   restore(draft: { text: string; images?: PromptImage[]; snapshot?: DraftSnapshot }): boolean;
   prefill(text: string): PromptPrefillResult;
+  appendText?(text: string): boolean;
   appendQuotedPaste(text: string): boolean;
   copySelection(): boolean;
   hasDraft(expectedSessionKey?: string): boolean;
@@ -585,6 +586,16 @@ export const PromptInput = React.memo(function PromptInput({
       stashRef.current = snapshotFromState(current);
       resetInput(next);
       return "stashed_and_prefilled";
+    },
+    appendText: (text) => {
+      syncSessionSlotRef.current();
+      if (!shell.yieldToPrompt()) return false;
+      const current = stateRef.current;
+      const separator = current.value && !/\s$/.test(current.value) ? " " : "";
+      resetInput(
+        insertAt({ ...current, cursor: current.value.length, selectionAnchor: null }, separator + sanitizeInput(text)),
+      );
+      return true;
     },
     appendQuotedPaste: (text) => {
       syncSessionSlotRef.current();

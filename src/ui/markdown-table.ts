@@ -1,3 +1,4 @@
+import type { TextSegment } from "./chat-markdown-parse.js";
 import { cellWidth, wrapCells } from "./text-layout.js";
 
 export type TableAlign = "left" | "center" | "right";
@@ -9,12 +10,15 @@ export interface ParsedMarkdownTable {
 }
 
 export type TableLayoutLine =
-  { kind: "border"; text: string } | { kind: "header"; cells: string[] } | { kind: "row"; cells: string[] };
+  | { kind: "border"; text: string }
+  | { kind: "header"; cells: string[]; segments: TextSegment[][] }
+  | { kind: "row"; cells: string[]; segments: TextSegment[][] };
 
 export interface TableCardLine {
   header: string;
   value: string;
   isSpacer?: boolean;
+  segments: TextSegment[];
 }
 
 export type MarkdownTableLayout =
@@ -29,6 +33,11 @@ export type MarkdownTableLayout =
       lines: TableCardLine[];
       totalRows: number;
     };
+
+export function tableLineText(line: TableCardLine | TableLayoutLine): string {
+  if ("kind" in line) return line.kind === "border" ? line.text : `│ ${line.cells.join(" │ ")} │`;
+  return line.isSpacer ? "" : "▎ " + line.segments.map((segment) => segment.text).join("");
+}
 
 const SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const MIN_COL_WIDTH = 4;
@@ -163,43 +172,72 @@ function solveColumnWidths(naturalWidths: readonly number[], availableWidth: num
   return widths;
 }
 
-function layoutCards(
-  headers: readonly string[],
-  rows: readonly (readonly string[])[],
-  maxWidth: number,
-): MarkdownTableLayout {
-  const cardLines: TableCardLine[] = [];
-  const innerWidth = Math.max(4, maxWidth - 2);
-  for (let r = 0; r < rows.length; r += 1) {
-    if (r > 0) {
-      cardLines.push({ header: "", value: "", isSpacer: true });
+interface Cell {
+  text: string;
+  segments: TextSegment[];
+}
+
+function makeCell(segments: TextSegment[]): Cell {
+  const normalized: TextSegment[] = [];
+  let space = false;
+  for (const segment of segments) {
+    let text: string = segment.text.replace(/[ \t]+/g, " ");
+    if (space && text.startsWith(" ")) text = text.slice(1);
+    if (!text) continue;
+    normalized.push({ ...segment, text });
+    space = text.endsWith(" ");
+  }
+  return { text: normalized.map((s) => s.text).join(""), segments: normalized };
+}
+
+function wrapStyled(cell: Cell, width: number, align?: TableAlign): Cell[] {
+  let offset = 0,
+    index = 0,
+    start = 0;
+  return wrapCells(cell.text, width).map((piece) => {
+    const text = align ? padCellText(piece, width, align) : piece;
+    const segments: TextSegment[] = [];
+    const indent = text.indexOf(piece);
+    if (indent > 0) segments.push({ text: text.slice(0, indent) });
+    offset = cell.text.indexOf(piece, offset);
+    const end = offset + piece.length;
+    while (index < cell.segments.length && start < end) {
+      const segment = cell.segments[index]!;
+      const next = start + segment.text.length;
+      if (next > offset)
+        segments.push({ ...segment, text: segment.text.slice(Math.max(0, offset - start), end - start) });
+      if (next > end) break;
+      start = next;
+      index++;
     }
-    const row = rows[r]!;
-    for (let c = 0; c < headers.length; c += 1) {
-      const header = headers[c] ?? "";
-      const value = row[c] ?? "";
-      const combined = header ? `${header}: ${value}` : value;
-      const wrapped = wrapCells(combined, innerWidth);
-      for (let wIdx = 0; wIdx < wrapped.length; wIdx += 1) {
-        if (wIdx === 0 && header) {
-          const prefix = `${header}: `;
-          const line = wrapped[0]!;
-          if (line.startsWith(prefix)) {
-            cardLines.push({ header, value: line.slice(prefix.length) });
-          } else {
-            cardLines.push({ header: "", value: line });
-          }
-        } else {
-          cardLines.push({ header: "", value: wrapped[wIdx] ?? "" });
-        }
+    offset = end;
+    const pad = text.slice(indent + piece.length);
+    if (pad) segments.push({ text: pad });
+    return { text, segments };
+  });
+}
+
+function layoutCards(headers: Cell[], rows: Cell[][], maxWidth: number): MarkdownTableLayout {
+  const lines: TableCardLine[] = [];
+  for (const row of rows) {
+    if (lines.length) lines.push({ header: "", value: "", isSpacer: true, segments: [] });
+    for (const [i, header] of headers.entries()) {
+      const prefix = header.text ? header.text + ": " : "";
+      const combined = makeCell([
+        ...(prefix ? [...header.segments.map((s) => ({ ...s, bold: true as const })), { text: ": " }] : []),
+        ...row[i]!.segments,
+      ]);
+      for (const [j, line] of wrapStyled(combined, Math.max(1, maxWidth - 2)).entries()) {
+        const hasHeader = j === 0 && line.text.startsWith(prefix);
+        lines.push({
+          header: hasHeader ? header.text : "",
+          value: hasHeader ? line.text.slice(prefix.length) : line.text,
+          segments: line.segments,
+        });
       }
     }
   }
-  return {
-    mode: "cards",
-    lines: cardLines,
-    totalRows: cardLines.length,
-  };
+  return { mode: "cards", lines, totalRows: lines.length };
 }
 
 function longestWordWidth(text: string): number {
@@ -215,12 +253,14 @@ export function layoutMarkdownTable(
   alignments: readonly TableAlign[],
   rows: readonly (readonly string[])[],
   maxWidth: number,
-  formatCell: (cell: string) => string = (cell) => cell,
+  formatCell: (cell: string) => TextSegment[] = (text) => [{ text }],
 ): MarkdownTableLayout {
   const colCount = headers.length;
-  const safeMaxWidth = Math.max(8, Math.floor(maxWidth));
-  const formattedHeaders = headers.map((h) => formatCell(h));
-  const formattedRows = rows.map((row) => Array.from({ length: colCount }, (_, idx) => formatCell(row[idx] ?? "")));
+  const safeMaxWidth = Math.max(1, Math.floor(maxWidth));
+  const formattedHeaders = headers.map((h) => makeCell(formatCell(h)));
+  const formattedRows = rows.map((row) =>
+    Array.from({ length: colCount }, (_, idx) => makeCell(formatCell(row[idx] ?? ""))),
+  );
 
   const chrome = 3 * colCount + 1;
   const available = safeMaxWidth - chrome;
@@ -229,12 +269,12 @@ export function layoutMarkdownTable(
     return layoutCards(formattedHeaders, formattedRows, safeMaxWidth);
   }
 
-  const naturalWidths = formattedHeaders.map((h) => cellWidth(h));
-  const wordWidths = formattedHeaders.map((h) => longestWordWidth(h));
+  const naturalWidths = formattedHeaders.map((h) => cellWidth(h.text));
+  const wordWidths = formattedHeaders.map((h) => longestWordWidth(h.text));
   for (const row of formattedRows) {
     for (let c = 0; c < colCount; c += 1) {
-      naturalWidths[c] = Math.max(naturalWidths[c]!, cellWidth(row[c] ?? ""));
-      wordWidths[c] = Math.max(wordWidths[c]!, longestWordWidth(row[c] ?? ""));
+      naturalWidths[c] = Math.max(naturalWidths[c]!, cellWidth(row[c]!.text));
+      wordWidths[c] = Math.max(wordWidths[c]!, longestWordWidth(row[c]!.text));
     }
   }
 
@@ -246,15 +286,20 @@ export function layoutMarkdownTable(
   }
   const lines: TableLayoutLine[] = [];
 
-  const pushRow = (kind: "header" | "row", rowCells: readonly string[]) => {
-    const wrappedPerCol = rowCells.map((cell, c) => wrapCells(cell, colWidths[c]!));
+  const pushRow = (kind: "header" | "row", rowCells: readonly Cell[]) => {
+    const wrappedPerCol = rowCells.map((cell, c) => wrapStyled(cell, colWidths[c]!, alignments[c] ?? "left"));
     let height = 1;
     for (const w of wrappedPerCol) {
       if (w.length > height) height = w.length;
     }
     for (let lineIdx = 0; lineIdx < height; lineIdx += 1) {
-      const padded = wrappedPerCol.map((w, c) => padCellText(w[lineIdx] ?? "", colWidths[c]!, alignments[c] ?? "left"));
-      lines.push({ kind, cells: padded });
+      const padded = wrappedPerCol.map((w, c) => {
+        const cell = w[lineIdx];
+        if (cell) return cell;
+        const text = " ".repeat(colWidths[c]!);
+        return { text, segments: [{ text }] };
+      });
+      lines.push({ kind, cells: padded.map((c) => c.text), segments: padded.map((c) => c.segments) });
     }
   };
 

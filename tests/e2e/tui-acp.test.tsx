@@ -69,7 +69,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await stopClients.pop()!();
     }
     while (tempDirs.length > 0) {
-      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      await fs.promises.rm(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   });
 
@@ -1085,6 +1085,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           stdio: "ignore",
         });
       git("init", "-q");
+      git("config", "core.autocrlf", "false");
       fs.writeFileSync(path.join(workspace, "notes.txt"), "zero\nfirst\none\ntwo\n");
       git("add", "notes.txt");
       git("commit", "-q", "-m", "init");
@@ -1121,9 +1122,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         try {
           await press("/diff");
           await press("\r");
-          await waitForFrame(frame, (f) => f.includes("notes.txt"));
+          await waitForFrame(frame, (f) => f.includes("notes.txt"), 5000);
           await press("\r");
-          await waitForFrame(frame, (f) => f.includes("- two") && f.includes("+ changed"));
+          await waitForFrame(frame, (f) => f.includes("- two") && f.includes("+ changed"), 5000);
           expect(frame()).toContain("Not attributed to sessions");
           expect(frame()).toContain("notes.txt");
           expect(frame().includes("← files")).toBe(showHints);
@@ -1143,7 +1144,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(frame, (f) => f.includes("Untracked (1)") && f.includes("+ changed"));
           expect(frame()).toContain("- two");
           expect(frame()).toContain("Not attributed to sessions");
-          await press("q");
+          const next = await client.createSession(absPath(workspaceRoot));
+          await act(async () => store.setActiveSession(next));
+          await waitForFrame(frame, (f) => !f.includes("Not attributed to sessions") && f.includes("Ctx:"));
+          await press("/diff");
+          await press("\r");
+          await waitForFrame(frame, (f) => f.includes("Not attributed to sessions") && f.includes("notes.txt"), 5000);
+          await press(showHints ? "q" : "\x1b[27u");
           await waitForFrame(frame, (f) => !f.includes("Not attributed to sessions") && f.includes("Ctx:"));
           expect(server.prompts).toEqual([]);
         } finally {
@@ -1152,7 +1159,144 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       },
     );
 
+    let releaseReview!: () => void;
     const rows: SlashRow[] = [
+      {
+        name: "/review opens an editable fork with visible paths and submits only edits",
+        handlers: advertise("review"),
+        run: async (c) => {
+          initNotes(c.workspace);
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "hello\n");
+          await c.submit("/review");
+          await waitForFrame(c.frame, (f) => f.includes("notes.txt") && f.includes("Review"));
+          expect(c.calls("session/fork")).toHaveLength(1);
+          expect(c.texts()).toEqual([]);
+          await c.keys(" more", "\r");
+          await waitForFast(() => expect(c.texts()[0]).toMatch(/notes.txt.* more$/s));
+        },
+      },
+      {
+        name: "/review base compares local changes with configured upstream",
+        handlers: { capabilities: { loadSession: true } },
+        run: async (c) => {
+          initNotes(c.workspace);
+          const git = (...args: string[]) =>
+            execFileSync("git", args, { cwd: c.workspace, env: gitEnvFor(c.workspace) });
+          git("branch", "upstream");
+          git("branch", "--set-upstream-to=upstream");
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "local\n");
+          await c.submit("/review base");
+          await waitForFrame(c.frame, (f) => f.includes("merge base") && f.includes("notes.txt"));
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/review keeps missing upstream and empty staged scope local",
+        run: async (c) => {
+          initNotes(c.workspace);
+          await c.submit("/review base");
+          await waitForFrame(c.frame, (f) => f.includes("upstream"));
+          await c.submit("/review staged");
+          await waitForFrame(c.frame, (f) => f.includes("No staged"));
+          expect(c.calls("session/fork")).toHaveLength(0);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/review staged uses current draft without fork support and skips unstaged paths",
+        handlers: { capabilities: { loadSession: true } },
+        run: async (c) => {
+          initNotes(c.workspace);
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "index\n");
+          execFileSync("git", ["add", "notes.txt"], { cwd: c.workspace, env: gitEnvFor(c.workspace) });
+          fs.writeFileSync(path.join(c.workspace, "extra"), "working");
+          await c.submit("/review staged");
+          await c.keys("keep ");
+          await waitForFrame(c.frame, (f) => f.includes("keep") && f.includes("notes.txt"));
+          expect(c.frame()).not.toContain("extra");
+          expect(c.calls("session/fork")).toHaveLength(0);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/review reports failed fork locally",
+        handlers: { onSessionFork: (msg, child) => child.respondError(msg.id!, -32000, "fork refused") },
+        run: async (c) => {
+          initNotes(c.workspace);
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "index\n");
+          await c.submit("/review");
+          await waitForFrame(c.frame, (f) => f.includes("fork refused"));
+          expect(c.frame()).not.toContain("notes.txt");
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/review ignores a fork after the owner switches",
+        handlers: {
+          onSessionFork: (msg, child) => {
+            releaseReview = () => child.respond(msg.id!, { sessionId: "late-review" });
+          },
+        },
+        run: async (c) => {
+          initNotes(c.workspace);
+          fs.appendFileSync(path.join(c.workspace, "notes.txt"), "index\n");
+          await c.submit("/review");
+          await waitForFast(() => expect(c.calls("session/fork")).toHaveLength(1));
+          await c.submit("/new");
+          await waitForFast(() => expect(c.store.getActiveSessionId()).toBe("s-2"));
+          await c.keys("safe");
+          releaseReview();
+          await waitForFast(() => expect(c.store.getSession(sid("late-review"))).toBeDefined());
+          await c.keys("\r");
+          await waitForFast(() => expect(c.texts()).toEqual(["safe"]));
+          expect(c.store.getActiveSessionId()).toBe("s-2");
+        },
+      },
+
+      {
+        name: "/diff defaults to Cancel, refuses changed files and stages once after refresh",
+        run: async (c) => {
+          initNotes(c.workspace);
+          const file = path.join(c.workspace, "notes.txt");
+          fs.appendFileSync(file, "third\n");
+          await c.submit("/diff");
+          await waitForFrame(c.frame, (f) => f.includes("+ third"), 5000);
+          await c.keys("d");
+          await waitForFrame(c.frame, (f) => f.includes("[Cancel]"));
+          await c.keys("\r");
+          await waitForFrame(c.frame, (f) => !f.includes("[Cancel]"));
+          expect(fs.readFileSync(file, "utf8")).toContain("third");
+          await c.keys("d");
+          await waitForFrame(c.frame, (f) => f.includes("[Cancel]"));
+          await c.keys("\x1b[C");
+          await waitForFrame(c.frame, (f) => f.includes("[Discard]"));
+          fs.appendFileSync(file, "fourth\n");
+          await c.keys("\r", "\r");
+          await waitForFrame(c.frame, (f) => f.includes("stale"), 5000);
+          expect(fs.readFileSync(file, "utf8")).toContain("fourth");
+          await c.keys("r");
+          await waitForFrame(c.frame, (f) => f.includes("+ fourth"), 5000);
+          await c.keys(" ", " ");
+          await waitForFrame(c.frame, (f) => f.includes("Staged (1)") && f.includes("+ fourth"), 5000);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/diff HEAD refuses mutations and appends an editable quote without sending",
+        run: async (c) => {
+          initNotes(c.workspace);
+          const file = path.join(c.workspace, "notes.txt");
+          fs.appendFileSync(file, "extra\n");
+          const index = fs.readFileSync(path.join(c.workspace, ".git/index"));
+          await c.submit("/diff HEAD");
+          await waitForFrame(c.frame, (f) => f.includes("+ extra"), 5000);
+          await c.keys(" ", "d", "a");
+          await waitForFrame(c.frame, (f) => f.includes("@notes.txt#L2-5"));
+          expect(fs.readFileSync(path.join(c.workspace, ".git/index"))).toEqual(index);
+          expect(fs.readFileSync(file, "utf8")).toContain("extra");
+          expect(c.texts()).toEqual([]);
+        },
+      },
       {
         name: "/diff lists a modified file and opens its hunk, locally even when agy advertises diff",
         handlers: advertise("diff"),

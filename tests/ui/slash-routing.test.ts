@@ -191,8 +191,11 @@ const DISPATCH: DispatchRow[] = [
   { input: "/view", commands: ["view"], system: /No tool calls to view/ },
   { input: "/view last", commands: ["view"], banner: /Usage: \/view/ },
   { input: "/view", mode: "none", result: "needs_session" },
+  { input: "/review", mode: "none", result: "needs_session" },
+  { input: "/review invalid", commands: ["review"], banner: /Usage: \/review/ },
   { input: "/diff", commands: ["diff"], opened: [{ kind: "diff" }] },
-  { input: "/diff HEAD~1", commands: ["diff"], banner: /Usage: \/diff/ },
+  { input: "/diff HEAD~1", commands: ["diff"], opened: [{ kind: "diff", baseRef: "HEAD~1" }] },
+  { input: "/diff one two", banner: /Usage: \/diff/ },
   { input: "/scrollback", mode: "none", result: "needs_session" },
   {
     input: "/scrollback",

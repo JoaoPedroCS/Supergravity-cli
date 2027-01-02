@@ -180,7 +180,10 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Leading `$` skills picker (fuzzy advertised skills, Tab/Enter prefill or exact `/<name>` wire submit, empty-prompt `@`/`$`/`/` hints, `literalInput` preservation) → SR "filters advertised skills for leading $ queries"; PI "PromptInput $ skills picker and placeholder hints"; A "submits exact advertised /<name> wire text from $ skills picker"
 - `/doctor` sessionless local command (coalesced probes, stale-result drop, Agents delivery) → A "runs /doctor in sessions and sessionless view"
 - Help catalog → SR "formatHelpText"; PM "help overlay"; PM "HelpOverlay height"
-- `/diff` runs locally even when agy advertises `diff`, sends nothing; arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
+- `/diff` runs locally even when agy advertises `diff`, sends nothing; one ref pins a comparison until refresh, extra arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
+- Guarded writes, staged content, literal paths and stale confirmations → WU "rejects index path collisions", WU "refuses to restore", WU "rejects an intervening index write", WU "stages and unstages on an unborn branch", WU "stages literal paths", WU "refuses binary", A "/diff defaults to Cancel"
+- Editable review scopes, local errors and fork ownership → A "/review", WU "reviews staged changes", SR "dispatchSlash"
+- Pinned refs, hunk selection across the 140-column split threshold, session path filter and draft quotes → WU "pins moving refs", PM "switches split", A "focuses a replacement at 54x14"
 
 ## 10. Pickers and settings (owner: PM)
 - First-launch preview, Config reopening and optional hints → A "first launch"; A "reopens setup from Config"; A "toggles routine hints live"
@@ -222,6 +225,9 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Chat under 3 rows blank → CS "renders nothing in a chat viewport under three rows"
 - Right-aligned user bubbles; `HH:MM` timestamps → CS "user message bubble"; CS "message HH:MM timestamps"
 - System lines and notices → CS "system lines"
+- Styled table grid and card wrapping, links, copy and virtual rows at resize → CS "searches visible table cards", CS "keeps rendered, selected and virtual table rows", CS "keeps styled segments"
+- Multiline string state, block comments and language aliases → CS "tokenizes", CS "keeps multiline syntax state"
+- Live thought and tool timers, whole-second tool updates, reduced motion, completion and replay → CS "shows elapsed time on live tools", SS "timestamps live tool starts once", SS "late subagent tool_call_update"
 - Markdown: fences, inline spans, setext, rules, task lists, quote rail, GFM tables/cards, width/no-throw property → CS "parses CommonMark fences"; CS "parses nested inline spans"; CS "turns only a finished underline"; CS "renders rules, task lists"; CS "draws block quotes"; CS "lays out GFM tables"; CS "stacks a table as cards"; CS "renders generated Markdown without throwing"
 - OSC 8 links with mismatched hosts revealed, bare URLs, decoded relative `file://` paths → CS "renders markdown links as OSC 8"; CS "links bare URLs"
 - Syntax highlighting; `── lang ──` header → CS "syntax highlighting, inline markdown"; CS "code block language header"

@@ -179,6 +179,7 @@ export interface ChatStreamProps {
   transcriptExpanded?: boolean;
   clock?: AnimationClock;
   columns?: number;
+  onContentWidth?: (width: number) => void;
   onCopySelection?: (text: string) => void;
 }
 
@@ -200,6 +201,7 @@ export const ChatStream = memo(function ChatStream({
   transcriptExpanded = false,
   clock,
   columns,
+  onContentWidth,
   onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
   noteRender("chatStream");
@@ -307,6 +309,9 @@ export const ChatStream = memo(function ChatStream({
   useLayoutEffect(() => {
     committedScrollbarRef.current = { token: scrollbarLayoutToken, reserved: showScrollbar };
   });
+  useLayoutEffect(() => {
+    onContentWidth?.(contentWidth);
+  }, [contentWidth, onContentWidth]);
   const contentWidthRef = useRef(contentWidth);
   contentWidthRef.current = contentWidth;
   const maxUserWidth = computeUserBubbleMaxWidth(contentWidth);

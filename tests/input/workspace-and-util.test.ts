@@ -1,3 +1,4 @@
+import { prepareDiffAction, stageFile, unstageFile, discardFile } from "../../src/git/diff-actions.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -24,7 +25,14 @@ import {
   type WorkspaceListing,
 } from "../../src/input/workspace-files.js";
 import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
-import { readFileDiff, readWorkingTreeStatus, type ChangedFile, type FileDiff } from "../../src/git/working-tree.js";
+import {
+  readRefDiffStatus,
+  readRefFileDiff,
+  readFileDiff,
+  readWorkingTreeStatus,
+  type ChangedFile,
+  type FileDiff,
+} from "../../src/git/working-tree.js";
 import { fuzzyFilter, fuzzyMatch, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
@@ -981,6 +989,7 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
   const repoWith = (files: Record<string, string> = {}): string => {
     const repo = real(makeTempDir("sgy-diff-"));
     git(repo, "init", "-q");
+    git(repo, "config", "core.autocrlf", "false");
     writeFile(repo, "a.txt", "1\n2\n3\n");
     writeFile(repo, "b.txt", "b\n");
     for (const [name, content] of Object.entries(files)) writeFile(repo, name, content);
@@ -988,6 +997,336 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     git(repo, "commit", "-q", "-m", "init");
     return repo;
   };
+  it.each(["ancestor", "descendant", "unborn"] as const)("rejects index path collisions (%s)", async (collision) => {
+    const repo = repoWith();
+    if (collision === "unborn") git(repo, "checkout", "-q", "--orphan", "fresh");
+    const indexed = collision === "ancestor" ? "d" : "d/file";
+    const target = collision === "ancestor" ? "d/file" : "d";
+    writeFile(repo, indexed, "staged");
+    git(repo, "add", indexed);
+    fs.rmSync(path.join(repo, "d"), { recursive: true });
+    writeFile(repo, target, "replacement");
+    const before = git(repo, "ls-files", "--stage");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const file = status.files.find((f) => f.path === target && f.side === "untracked");
+    expect(file).toBeDefined();
+    await expect(prepareDiffAction(repo, status, file!)).rejects.toThrow();
+    expect(git(repo, "ls-files", "--stage")).toBe(before);
+  });
+
+  it.each(["deleted", "renamed"])("refuses to restore a %s path over staged descendants", async (kind) => {
+    const repo = repoWith();
+    if (kind === "renamed") git(repo, "mv", "a.txt", "moved");
+    else git(repo, "rm", "a.txt");
+    writeFile(repo, "a.txt/child", "unrelated");
+    git(repo, "add", "a.txt/child");
+    fs.rmSync(path.join(repo, "a.txt"), { recursive: true });
+    const before = git(repo, "ls-files", "--stage");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const file = status.files.find((f) => f.side === "staged" && (f.origPath ?? f.path) === "a.txt");
+    expect(file?.kind).toBe(kind === "renamed" ? "R" : "D");
+    await expect(prepareDiffAction(repo, status, file!)).rejects.toThrow();
+    expect(git(repo, "ls-files", "--stage")).toBe(before);
+  });
+
+  it.each(["modified", "deleted"])("preserves a replacement at discard publication (%s)", async (kind) => {
+    const repo = repoWith();
+    const dest = path.join(repo, "a.txt");
+    if (kind === "modified") writeFile(repo, "a.txt", "working");
+    else fs.unlinkSync(dest);
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const action = await prepareDiffAction(repo, status, status.files.find((f) => f.path === "a.txt")!);
+    const before = git(repo, "show", ":a.txt");
+    let checks = 0;
+    await expect(
+      discardFile(action, () => {
+        if (++checks === 2) {
+          writeFile(repo, "replacement", "new work");
+          fs.renameSync(path.join(repo, "replacement"), dest);
+        }
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect(fs.readFileSync(dest, "utf8")).toBe("new work");
+    expect(git(repo, "show", ":a.txt")).toBe(before);
+    expect(fs.existsSync(path.join(repo, ".git/index.lock"))).toBe(false);
+  });
+
+  it("keeps both files when a writer fills the destination during discard", async () => {
+    const repo = repoWith();
+    const dest = path.join(repo, "a.txt");
+    writeFile(repo, "a.txt", "working");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const action = await prepareDiffAction(repo, status, status.files.find((f) => f.path === "a.txt")!);
+    const link = fs.promises.link;
+    const spy = vi.spyOn(fs.promises, "link").mockImplementationOnce(async (source, target) => {
+      fs.writeFileSync(dest, "new work", { flag: "wx" });
+      await link(source, target);
+    });
+    try {
+      await expect(discardFile(action)).rejects.toThrow(/original/i);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(dest, "utf8")).toBe("new work");
+    const saved = fs.readdirSync(repo).find((name) => name.startsWith(".sgy-discard-"));
+    expect(fs.readFileSync(path.join(repo, saved!, "original"), "utf8")).toBe("working");
+    expect(fs.existsSync(path.join(repo, ".git/index.lock"))).toBe(false);
+  });
+
+  it.each([stageFile, unstageFile, discardFile])("rejects an intervening index write for %s", async (apply) => {
+    const repo = repoWith();
+    writeFile(repo, "a.txt", "index");
+    git(repo, "add", "a.txt");
+    writeFile(repo, "a.txt", "working");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const action = await prepareDiffAction(
+      repo,
+      status,
+      status.files.find((f) => f.side === (apply === unstageFile ? "staged" : "unstaged"))!,
+    );
+    const other = git(repo, "rev-parse", ":b.txt").trim();
+    let changed = false;
+    await expect(
+      apply(action, () => {
+        if (!changed) git(repo, "update-index", "--cacheinfo", "100644," + other + ",a.txt");
+        changed = true;
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect(changed).toBe(true);
+    expect(git(repo, "show", ":a.txt")).toBe("b\n");
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("working");
+    expect(fs.existsSync(path.join(repo, ".git/index.lock"))).toBe(false);
+  });
+
+  it("stages and unstages on an unborn branch and respects an existing index lock", async () => {
+    const repo = real(makeTempDir("sgy-diff-"));
+    git(repo, "init", "-q");
+    git(repo, "config", "core.autocrlf", "false");
+    writeFile(repo, "folder/nested/file", "hello");
+    const target = async () => {
+      const status = await readWorkingTreeStatus(repo);
+      if (status.kind !== "repo") throw Error("not repo");
+      return prepareDiffAction(repo, status, status.files[0]!);
+    };
+    await stageFile(await target());
+    const action = await target();
+    const lock = path.join(repo, ".git/index.lock");
+    fs.writeFileSync(lock, "busy");
+    await expect(unstageFile(action)).rejects.toThrow();
+    expect(fs.readFileSync(lock, "utf8")).toBe("busy");
+    expect(git(repo, "show", ":folder/nested/file")).toBe("hello");
+    fs.unlinkSync(lock);
+    await unstageFile(action);
+    expect(git(repo, "ls-files")).toBe("");
+  });
+
+  it("reviews staged changes when working tree enumeration fails", async () => {
+    const repo = repoWith();
+    git(repo, "mv", "a.txt", "renamed");
+    const { reviewPrompt } = await import("../../src/ui/app/review-command.js");
+    const commands = await import("../../src/git/git-command.js");
+    const run = commands.runGit;
+    const spy = vi
+      .spyOn(commands, "runGit")
+      .mockImplementation((args, opts) =>
+        args.includes("status") || args.includes("diff-files")
+          ? Promise.resolve({ ok: false, reason: "too-large", stderr: "" })
+          : run(args, opts),
+      );
+    try {
+      await expect(reviewPrompt(repo, "staged")).resolves.toContain("a.txt → renamed");
+      await expect(reviewPrompt(repo, "uncommitted")).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("stages literal paths, unstages renames and discards only the unstaged side", async () => {
+    const repo = repoWith({ "[x]": "first\n", "dir/file": "sibling", "dir/nested/file": "original" });
+    const target = async (name: string, side: ChangedFile["side"]) => {
+      const status = await readWorkingTreeStatus(repo);
+      if (status.kind !== "repo") throw Error("not repo");
+      return prepareDiffAction(repo, status, status.files.find((f) => f.path === name && f.side === side)!);
+    };
+    writeFile(repo, "dir/nested/file", "updated");
+    await stageFile(await target("dir/nested/file", "unstaged"));
+    expect(git(repo, "show", ":dir/nested/file")).toBe("updated");
+    await unstageFile(await target("dir/nested/file", "staged"));
+    writeFile(repo, "[x]", "second\n");
+    writeFile(repo, "x", "untouched");
+    await stageFile(await target("[x]", "unstaged"));
+    expect(git(repo, "diff", "--cached", "--name-only").trim()).toBe("[x]");
+    writeFile(repo, "[x]", "third\n");
+    const stale = await target("[x]", "unstaged");
+    writeFile(repo, "[x]", "fourth\n");
+    await expect(discardFile(stale)).rejects.toThrow();
+    expect(fs.readFileSync(path.join(repo, "[x]"), "utf8")).toBe("fourth\n");
+    await discardFile(await target("[x]", "unstaged"));
+    expect(fs.readFileSync(path.join(repo, "[x]"), "utf8")).toBe("second\n");
+    expect(git(repo, "show", ":[x]")).toBe("second\n");
+    git(repo, "mv", "b.txt", "renamed");
+    await unstageFile(await target("renamed", "staged"));
+    expect(git(repo, "diff", "--cached", "--name-only").trim()).toBe("[x]");
+    expect(fs.existsSync(path.join(repo, "renamed"))).toBe(true);
+    await stageFile(await target("x", "untracked"));
+    expect(git(repo, "show", ":x")).toBe("untouched");
+  });
+
+  it.runIf(isPosix)("refuses binary, filtered, non-UTF-8, linked and incomplete action targets", async () => {
+    const repo = repoWith();
+    writeFile(repo, ".gitattributes", "a.txt filter=unsafe\n");
+    append(repo, "a.txt", "changed");
+    fs.writeFileSync(path.join(repo, "binary"), Buffer.from([0, 1]));
+    fs.writeFileSync(path.join(repo, "invalid"), Buffer.from([255]));
+    fs.symlinkSync("b.txt", path.join(repo, "link"));
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    for (const name of ["a.txt", "binary", "invalid", "link"]) {
+      await expect(prepareDiffAction(repo, status, status.files.find((f) => f.path === name)!)).rejects.toThrow();
+    }
+    await expect(
+      prepareDiffAction(repo, { ...status, omitted: 1 }, status.files.find((f) => f.path === ".gitattributes")!),
+    ).rejects.toThrow();
+  });
+
+  it("pins moving refs, rejects option-like revisions and compares local bytes without refreshing the index", async () => {
+    const repo = repoWith();
+    git(repo, "branch", "base");
+    writeFile(repo, "a.txt", "second\n");
+    git(repo, "commit", "-qam", "second");
+    writeFile(repo, "a.txt", "local\n");
+    const index = () => fs.readFileSync(path.join(repo, ".git/index"));
+    const before = index();
+    expect(await readRefDiffStatus(repo, "--help")).toMatchObject({ kind: "error" });
+    const status = await readRefDiffStatus(repo, "base");
+    if (status.kind !== "repo" || !status.baseId) throw Error("missing base");
+    git(repo, "branch", "-f", "base", "HEAD");
+    const patch = diffText(await readRefFileDiff(repo, status.files[0]!, status.baseId));
+    expect(patch).toContain("-1");
+    expect(patch).toContain("+local");
+    expect(index()).toEqual(before);
+    expect(await readRefDiffStatus(repo, "base")).not.toMatchObject({ baseId: status.baseId });
+    expect(await readRefFileDiff(repo, status.files[0]!, "not-a-sha")).toEqual({
+      kind: "notice",
+      message: "Invalid commit",
+    });
+    const outside = real(makeTempDir("sgy-outside-"));
+    expect(await readRefDiffStatus(outside, "HEAD")).toEqual({ kind: "not-a-repo", folder: outside });
+    expect(await readWorkingTreeStatus(repo, 0)).toMatchObject({
+      kind: "error",
+      message: expect.stringMatching(/timed out/i),
+    });
+  });
+
+  it("rejects mismatched action sides, disappeared targets and invalid repo roots", async () => {
+    const repo = repoWith();
+    writeFile(repo, "a.txt", "staged\n");
+    git(repo, "add", "a.txt");
+    writeFile(repo, "b.txt", "unstaged\n");
+    writeFile(repo, "u.txt", "untracked\n");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const staged = await prepareDiffAction(
+      repo,
+      status,
+      status.files.find((f) => f.path === "a.txt" && f.side === "staged")!,
+    );
+    const unstaged = await prepareDiffAction(
+      repo,
+      status,
+      status.files.find((f) => f.path === "b.txt" && f.side === "unstaged")!,
+    );
+    const untracked = await prepareDiffAction(
+      repo,
+      status,
+      status.files.find((f) => f.path === "u.txt" && f.side === "untracked")!,
+    );
+    await expect(stageFile(staged)).rejects.toThrow();
+    await expect(unstageFile(unstaged)).rejects.toThrow();
+    await expect(discardFile(staged)).rejects.toThrow();
+    await expect(discardFile(untracked)).rejects.toThrow();
+    const outside = real(makeTempDir("sgy-outside-"));
+    await expect(prepareDiffAction(outside, status, status.files[0]!)).rejects.toThrow();
+    await expect(stageFile({ ...unstaged, folder: outside })).rejects.toThrow();
+    git(repo, "checkout", "--", "b.txt");
+    await expect(stageFile(unstaged)).rejects.toThrow();
+    expect(fs.existsSync(path.join(repo, ".git/index.lock"))).toBe(false);
+  });
+
+  it("rejects HEAD blob ancestors and occupied rename origins", async () => {
+    const repo = repoWith({ d: "committed\n" });
+    git(repo, "rm", "-q", "d");
+    writeFile(repo, "d/file", "nested\n");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const nested = status.files.find((f) => f.path === "d/file");
+    expect(nested).toBeDefined();
+    await expect(prepareDiffAction(repo, status, nested!)).rejects.toThrow();
+    git(repo, "mv", "a.txt", "moved");
+    writeFile(repo, "a.txt", "recreated\n");
+    const renamedStatus = await readWorkingTreeStatus(repo);
+    if (renamedStatus.kind !== "repo") throw Error("not repo");
+    const moved = renamedStatus.files.find((f) => f.path === "moved" && f.side === "staged");
+    expect(moved?.kind).toBe("R");
+    await expect(prepareDiffAction(repo, renamedStatus, moved!)).rejects.toThrow();
+  });
+
+  it("aborts stage and discard cleanly on cancellation or concurrent file edits", async () => {
+    const repo = repoWith();
+    writeFile(repo, "a.txt", "working\n");
+    const prepare = async () => {
+      const status = await readWorkingTreeStatus(repo);
+      if (status.kind !== "repo") throw Error("not repo");
+      return prepareDiffAction(repo, status, status.files.find((f) => f.path === "a.txt")!);
+    };
+    for (const cancelAt of [2, 3]) {
+      let checks = 0;
+      await expect(stageFile(await prepare(), () => ++checks < cancelAt)).rejects.toThrow();
+      expect(git(repo, "diff", "--cached", "--name-only").trim()).toBe("");
+    }
+    let discardChecks = 0;
+    await expect(discardFile(await prepare(), () => ++discardChecks < 2)).rejects.toThrow();
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("working\n");
+    let edited = false;
+    await expect(
+      stageFile(await prepare(), () => {
+        if (!edited) {
+          edited = true;
+          writeFile(repo, "a.txt", "changed-in-flight\n");
+        }
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect(git(repo, "diff", "--cached", "--name-only").trim()).toBe("");
+    expect(fs.existsSync(path.join(repo, ".git/index.lock"))).toBe(false);
+  });
+
+  it.runIf(isPosix)("rejects a symlinked parent directory swapped in before staging", async () => {
+    const repo = repoWith({ "sub/f.txt": "orig\n", "other/f.txt": "changed\n" });
+    writeFile(repo, "sub/f.txt", "changed\n");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const action = await prepareDiffAction(repo, status, status.files.find((f) => f.path === "sub/f.txt")!);
+    let swapped = false;
+    await expect(
+      stageFile(action, () => {
+        if (!swapped) {
+          swapped = true;
+          fs.rmSync(path.join(repo, "sub"), { recursive: true });
+          fs.symlinkSync(path.join(repo, "other"), path.join(repo, "sub"));
+        }
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect(git(repo, "diff", "--cached", "--name-only").trim()).toBe("");
+  });
   const append = (repo: string, rel: string, text: string) => fs.appendFileSync(path.join(repo, rel), text);
   const diffText = (diff: FileDiff): string =>
     diff.kind === "notice"
@@ -1203,6 +1542,7 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       const { has = [], lacks = [], lines, ...fields } = expected;
       const file = status.files.find((f) => f.side === expected.side && f.path === expected.path);
       expect(file, `${expected.side} ${expected.path} in ${JSON.stringify(status.files)}`).toMatchObject(fields);
+      if (file?.conflict || file?.notUtf8) await expect(prepareDiffAction(folder, status, file)).rejects.toThrow();
       const diff = await readFileDiff(folder, file!);
       const text = diffText(diff);
       for (const needle of has) expect(text).toContain(needle);
@@ -1298,6 +1638,14 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     ).toContain("+staged");
     const plain = status.files.find((f) => f.path === "b.txt")!;
     expect(diffText(await readFileDiff(repo, plain))).toContain("+plain");
+    const before = fs.readFileSync(path.join(repo, ".git/index"));
+    await expect(prepareDiffAction(repo, status, unstaged)).rejects.toThrow();
+    const ref = await readRefDiffStatus(repo, "HEAD");
+    if (ref.kind !== "repo" || !ref.baseId) throw Error("missing commit");
+    expect(await readRefFileDiff(repo, ref.files.find((f) => f.path === "a.txt")!, ref.baseId)).toMatchObject({
+      kind: "notice",
+    });
+    expect(fs.readFileSync(path.join(repo, ".git/index"))).toEqual(before);
     expect(fs.existsSync(marker)).toBe(false);
 
     fs.appendFileSync(path.join(repo, ".git", "config"), `[filter "pad"]\n\tsmudge = ${"x".repeat(1024 * 1024 + 1)}\n`);

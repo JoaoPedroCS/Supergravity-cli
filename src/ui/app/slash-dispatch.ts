@@ -36,9 +36,12 @@ import {
   type PickerKind,
 } from "../slash-commands.js";
 import { pickViewTarget, transcriptToolRowWidth } from "../tool-call-view.js";
+import { reviewHandler } from "./review-command.js";
 import type { Overlay } from "./overlay.js";
 
 export interface SlashContext {
+  isMounted?: () => boolean;
+  appendText?: (text: string) => boolean;
   session: SessionState;
   store: SessionStore;
   client: AcpClientLike;
@@ -599,7 +602,7 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
   ctx.restartBackend();
 };
 
-export const DIFF_USAGE = "Usage: /diff (takes no arguments)";
+export const DIFF_USAGE = "Usage: /diff [ref]";
 export const DOCTOR_USAGE = "Usage: /doctor (takes no arguments)";
 export const VIEW_USAGE = "Usage: /view (the newest tool call with hidden content; [ and ] move between calls)";
 export const SCROLLBACK_USAGE = "Usage: /scrollback (takes no arguments)";
@@ -766,9 +769,11 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   find: (ctx, args) => ctx.transcriptView?.find?.(args.trim()),
   scrollback: scrollbackHandler,
   view: viewHandler,
+  review: reviewHandler,
   diff: (ctx, args) => {
-    if (args.trim().length > 0) ctx.setBannerError(DIFF_USAGE);
-    else ctx.openOverlay({ kind: "diff" });
+    const baseRef = args.trim();
+    if (/\s/.test(baseRef)) ctx.setBannerError(DIFF_USAGE);
+    else ctx.openOverlay({ kind: "diff", ...(baseRef ? { baseRef } : {}) });
   },
   rename: renameHandler,
   color: colorHandler,

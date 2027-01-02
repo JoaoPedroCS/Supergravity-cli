@@ -12,6 +12,7 @@ import {
 import {
   formatCodeLangHeader,
   formatInlineLineText,
+  tableCellSegments,
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
   updateIncrementalMarkdown,
@@ -21,7 +22,7 @@ import {
 import type { ViewportLine } from "./chat-selection-model.js";
 import { wrapTextInkCompat } from "./chat-selection-paint.js";
 import { buildEntryRenderPlan, type ToolActivitySummary } from "./entry-render-plan.js";
-import { layoutMarkdownTable } from "./markdown-table.js";
+import { layoutMarkdownTable, tableLineText } from "./markdown-table.js";
 import { checklistWindow, formatChecklistSummary } from "./TaskChecklist.js";
 import { TOOL_STATUS_ICONS, toolCallPlainLines } from "./ToolCallRow.js";
 
@@ -65,7 +66,7 @@ function estimateMarkdownBlockRows(
 
   if (block.kind === "table") {
     const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, innerWidth, (cell) =>
-      formatInlineLineText(cell, linkOpts),
+      tableCellSegments(cell, linkOpts),
     );
     return layout.totalRows;
   }
@@ -495,18 +496,9 @@ function* iterateMarkdownPlainLines(
 
     if (block.kind === "table") {
       const layout = layoutMarkdownTable(block.headers, block.alignments, block.rows, innerWidth, (cell) =>
-        formatInlineLineText(cell, linkOpts),
+        tableCellSegments(cell, linkOpts),
       );
-      if (layout.mode === "cards") {
-        for (const line of yieldArray(layout.lines, reverse)) {
-          const header = line.header ? `${line.header}: ` : "";
-          yield line.isSpacer ? "" : `▎ ${header}${line.value}`;
-        }
-      } else {
-        for (const line of yieldArray(layout.lines, reverse)) {
-          yield line.kind === "border" ? line.text : `│ ${line.cells.join(" │ ")} │`;
-        }
-      }
+      for (const line of yieldArray<(typeof layout.lines)[number]>(layout.lines, reverse)) yield tableLineText(line);
       continue;
     }
 

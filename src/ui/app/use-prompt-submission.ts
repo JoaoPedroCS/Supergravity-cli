@@ -322,6 +322,8 @@ export function usePromptSubmission({
       workspaceRoot,
       launchFolder,
       openOverlay: setOverlay,
+      isMounted: () => mountedRef.current,
+      appendText: (text) => promptInputRef.current?.appendText?.(text) ?? false,
       setBannerError,
       setQuotaEnabled: toggleQuota,
       toggleChatDetail: (explicit?: ChatDetail) => {
@@ -348,6 +350,7 @@ export function usePromptSubmission({
     }),
     [
       transcriptViewRef,
+      promptInputRef,
       store,
       client,
       quotaManager,

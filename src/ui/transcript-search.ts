@@ -1,7 +1,13 @@
+import { layoutMarkdownTable, tableLineText } from "./markdown-table.js";
 import { toolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import { isHiddenToolCall, userBubbleText } from "./ChatEntryView.js";
-import { formatInlineLineText, scanFences, stripTrailingNumberedChoices } from "./chat-markdown.js";
+import {
+  tableCellSegments,
+  formatInlineLineText,
+  splitMarkdownBlocks,
+  stripTrailingNumberedChoices,
+} from "./chat-markdown.js";
 import { toolCallHeader } from "./ToolCallRow.js";
 import { buildToolCallDocument } from "./tool-call-view.js";
 
@@ -32,6 +38,7 @@ interface SearchOptions {
   workspaceRoot?: string;
   hyperlinksEnabled?: boolean;
   cache?: SearchCache;
+  width?: number;
 }
 
 function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[] {
@@ -83,9 +90,28 @@ function indexEntry(entry: TranscriptEntry, options: SearchOptions): SearchLine[
     if (b.kind !== "text" && b.kind !== "thought") return;
     const block = "blk-" + b.kind + "-" + index;
     const text = strip && index === lastText ? stripTrailingNumberedChoices(b.text) : b.text;
-    const segments = b.kind === "thought" ? [{ kind: "thought", lines: text.trim().split(/\r?\n/) }] : scanFences(text);
+    const segments =
+      b.kind === "thought"
+        ? [{ kind: "thought" as const, lines: text.trim().split(/\r?\n/) }]
+        : splitMarkdownBlocks(text);
     let line = 0;
     for (const segment of segments) {
+      if (segment.kind === "table") {
+        const layout = layoutMarkdownTable(
+          segment.headers,
+          segment.alignments,
+          segment.rows,
+          Math.max(1, (options.width ?? 80) - 2),
+          (cell) =>
+            tableCellSegments(cell, {
+              workspaceRoot: options.workspaceRoot,
+              hyperlinksEnabled: Boolean(options.hyperlinksEnabled),
+            }),
+        );
+        for (const row of layout.lines)
+          lines.push({ part: b.kind, block, line: line++, text: tableLineText(row).toLowerCase() });
+        continue;
+      }
       for (const raw of segment.lines) {
         const visible =
           segment.kind === "text"
@@ -107,7 +133,8 @@ export class SearchCache {
   private size = 0;
 
   read(entry: TranscriptEntry, options: SearchOptions): SearchLine[] {
-    const format = String(Boolean(options.hyperlinksEnabled)) + ":" + (options.workspaceRoot ?? "");
+    const format =
+      (options.width ?? 80) + ":" + String(Boolean(options.hyperlinksEnabled)) + ":" + (options.workspaceRoot ?? "");
     const hit = this.docs.get(entry);
     if (hit) {
       this.docs.delete(entry);

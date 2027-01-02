@@ -64,6 +64,7 @@ export interface ToolCallDiff {
 }
 
 export interface ToolCallRecord {
+  startedAt?: number;
   toolCallId: string;
   name: string;
   title: string;
