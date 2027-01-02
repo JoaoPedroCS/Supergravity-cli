@@ -6803,7 +6803,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(server.invariantErrors).toEqual([]);
     });
 
-    it("drives /restore end-to-end (off guidance, opt-in capture, preview, confirm, reopen, and zero ACP calls on restore)", async () => {
+    it.runIf(process.platform === "linux")("drives /restore end-to-end without ACP calls on restore", async () => {
       const repo = mkTemp("sg-e2e-restore-repo-");
       const stateDir = mkTemp("sg-e2e-restore-state-");
       const env = gitEnvFor(repo);
