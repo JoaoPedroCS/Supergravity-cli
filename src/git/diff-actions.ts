@@ -61,7 +61,10 @@ async function identity(root: string, name: string) {
     const bytes = data.subarray(0, total);
     validateText(bytes);
     const fingerprint = createHash("sha256").update(bytes).digest("hex");
-    return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size, stat.mode, fingerprint].join(":");
+    return {
+      changed: stat.ctimeNs.toString(),
+      version: [stat.dev, stat.ino, stat.mtimeNs, stat.size, stat.mode, fingerprint].join(":"),
+    };
   } finally {
     await handle.close();
   }
@@ -157,6 +160,53 @@ export async function prepareDiffAction(folder: string, status: Status, file: Ch
   return { folder, root: status.root, file, evidence };
 }
 
+async function restoreFromIndex(
+  repo: Repository,
+  name: string,
+  expected: Awaited<ReturnType<typeof identity>>,
+  prefix: string[],
+  index: string,
+  current: () => boolean,
+) {
+  const destination = path.join(repo.root, name);
+  const dir = await fs.promises.mkdtemp(path.join(path.dirname(destination), ".sgy-discard-"));
+  const checkout = path.join(dir, "checkout");
+  const saved = path.join(dir, "original");
+  let retained = false;
+  try {
+    const result = await repo.git(
+      [...prefix, "checkout-index", "--prefix=" + checkout + "/", "--", name],
+      LIMIT,
+      undefined,
+      index,
+    );
+    if (!result.ok) throw Error(result.message);
+    if ((await fs.promises.realpath(dir)) !== dir || !current()) reject();
+    if (expected) {
+      await fs.promises.rename(destination, saved);
+      retained = true;
+    }
+    try {
+      if (expected && ((await identity(dir, "original"))?.version !== expected.version || !current())) reject();
+      await fs.promises.link(path.join(checkout, name), destination);
+    } catch (error) {
+      if (retained) {
+        try {
+          await fs.promises.link(saved, destination);
+          retained = false;
+        } catch {
+          throw new Error("Destination changed. Original retained at " + saved);
+        }
+      }
+      throw error;
+    }
+    retained = false;
+  } finally {
+    if (retained) await fs.promises.rm(checkout, { recursive: true, force: true });
+    else await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+}
+
 async function apply(action: DiffAction, kind: "stage" | "unstage" | "discard", current: () => boolean) {
   const { folder, root, file } = action;
   if (
@@ -171,13 +221,7 @@ async function apply(action: DiffAction, kind: "stage" | "unstage" | "discard", 
   const { repo, base, names, evidence, indexPath, version, ids, index } = await inspect(folder, status, live);
   if (evidence !== action.evidence || !current()) reject();
   const command =
-    kind === "stage"
-      ? ["add"]
-      : kind === "discard"
-        ? ["checkout-index", "--force"]
-        : base
-          ? ["restore", "--staged", "--source=" + base]
-          : ["rm", "--cached", "-f"];
+    kind === "stage" ? ["add"] : base ? ["restore", "--staged", "--source=" + base] : ["rm", "--cached", "-f"];
   const lock = indexPath + ".lock";
   const handle = await fs.promises.open(lock, "wx", 0o600);
   try {
@@ -193,12 +237,16 @@ async function apply(action: DiffAction, kind: "stage" | "unstage" | "discard", 
       } else if (version !== null) await fs.promises.copyFile(indexPath, temp);
       const unchanged = async () => {
         const latest = await Promise.all(names.map((name) => identity(root, name)));
-        return latest.every((id, i) => id === ids[i]);
+        return latest.every((id, i) => id?.changed === ids[i]?.changed && id?.version === ids[i]?.version);
       };
-      if (!(await unchanged()) || !current()) reject();
+      if (!(await unchanged())) reject();
+      if (kind === "discard") {
+        await restoreFromIndex(repo, file.path, ids[0] ?? null, prefix, temp, current);
+        return;
+      }
+      if (!current()) reject();
       const result = await repo.git([...prefix, ...command, "--", ...names], LIMIT, undefined, temp);
       if (!result.ok) throw Error(result.message);
-      if (kind === "discard") return;
       if (!(await unchanged()) || (await indexVersion(indexPath)) !== version || !current()) reject();
       await fs.promises.rename(temp, indexPath);
     } finally {

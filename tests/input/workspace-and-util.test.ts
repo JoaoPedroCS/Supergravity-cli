@@ -1030,6 +1030,53 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     expect(git(repo, "ls-files", "--stage")).toBe(before);
   });
 
+  it.each(["modified", "deleted"])("preserves a replacement at discard publication (%s)", async (kind) => {
+    const repo = repoWith();
+    const dest = path.join(repo, "a.txt");
+    if (kind === "modified") writeFile(repo, "a.txt", "working");
+    else fs.unlinkSync(dest);
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const action = await prepareDiffAction(repo, status, status.files.find((f) => f.path === "a.txt")!);
+    const before = git(repo, "show", ":a.txt");
+    let checks = 0;
+    await expect(
+      discardFile(action, () => {
+        if (++checks === 2) {
+          writeFile(repo, "replacement", "new work");
+          fs.renameSync(path.join(repo, "replacement"), dest);
+        }
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect(fs.readFileSync(dest, "utf8")).toBe("new work");
+    expect(git(repo, "show", ":a.txt")).toBe(before);
+    expect(fs.existsSync(path.join(repo, ".git/index.lock"))).toBe(false);
+  });
+
+  it("keeps both files when a writer fills the destination during discard", async () => {
+    const repo = repoWith();
+    const dest = path.join(repo, "a.txt");
+    writeFile(repo, "a.txt", "working");
+    const status = await readWorkingTreeStatus(repo);
+    if (status.kind !== "repo") throw Error("not repo");
+    const action = await prepareDiffAction(repo, status, status.files.find((f) => f.path === "a.txt")!);
+    const link = fs.promises.link;
+    const spy = vi.spyOn(fs.promises, "link").mockImplementationOnce(async (source, target) => {
+      fs.writeFileSync(dest, "new work", { flag: "wx" });
+      await link(source, target);
+    });
+    try {
+      await expect(discardFile(action)).rejects.toThrow(/original/i);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(dest, "utf8")).toBe("new work");
+    const saved = fs.readdirSync(repo).find((name) => name.startsWith(".sgy-discard-"));
+    expect(fs.readFileSync(path.join(repo, saved!, "original"), "utf8")).toBe("working");
+    expect(fs.existsSync(path.join(repo, ".git/index.lock"))).toBe(false);
+  });
+
   it.each([stageFile, unstageFile, discardFile])("rejects an intervening index write for %s", async (apply) => {
     const repo = repoWith();
     writeFile(repo, "a.txt", "index");
