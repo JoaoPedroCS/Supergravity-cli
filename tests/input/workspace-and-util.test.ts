@@ -2889,6 +2889,35 @@ describe("file checkpoints shadow-Git store", () => {
     };
   }
 
+  it.each(["disable", "retention"])(
+    "removes unpublished Git objects after %s without pruning live refs",
+    async (cause) => {
+      const { cwd, service, create, capture, options, disable } = checkpointFixture({ maxCheckpoints: 1 });
+      writeFile(cwd, "f", "keep");
+      const first = await create();
+      const record = await service.loadCheckpoint(first.workspaceHash, first.checkpointId);
+      const release = service.pinCheckpoint(first.workspaceHash, first.checkpointId);
+      writeFile(cwd, "f", "discard");
+      const oid = execFileSync("git", ["hash-object", "f"], { cwd, env: options.env, encoding: "utf8" }).trim();
+      const commands = await import("../../src/git/git-command.js");
+      const run = commands.runGit;
+      const spy = vi.spyOn(commands, "runGit").mockImplementation(async (args, opts) => {
+        const result = await run(args, opts);
+        if (cause === "disable" && args.includes("fast-import")) disable();
+        return result;
+      });
+      try {
+        expect((await capture()).kind).toBe("failed");
+        expect(await service.verifyShadowSnapshot(record!)).toBe(true);
+        expect((await service.readBlob(first.workspaceHash, record!.files.f!.oid)).toString()).toBe("keep");
+        await expect(service.readBlob(first.workspaceHash, oid)).rejects.toThrow(/cat-file/);
+      } finally {
+        release();
+        spy.mockRestore();
+      }
+    },
+  );
+
   it("never turns malformed summaries into eviction paths or trusts a manifest missing a pinned blob", async () => {
     const { cwd, service, options, create } = checkpointFixture({ maxCheckpoints: 1 });
     writeFile(cwd, "keep", "old");

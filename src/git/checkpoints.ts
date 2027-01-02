@@ -338,6 +338,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
         guard();
         paths.validate();
         const captureTmpDir = await fs.promises.mkdtemp(path.join(paths.tmpDir, `cap-${checkpointId}-`));
+        let importAttempted = false;
         let refAttempted = false;
         let published = false;
         let treeOid = EMPTY_TREE_OID;
@@ -359,6 +360,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
             }
             chunks.push(Buffer.from("done\n", "utf8"));
 
+            importAttempted = true;
             requireGitOk(
               await runShadow(paths, ["fast-import", "--quiet", "--done", `--export-marks=${tempMarks}`], {
                 timeoutMs: timeLeft(),
@@ -464,7 +466,13 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
           if (!published && refAttempted) {
             paths.validate();
             fs.rmSync(paths.metaPath(checkpointId), { force: true });
-            await runShadow(paths, ["update-ref", "--no-deref", "-d", refName, treeOid], { timeoutMs: 2000 });
+            requireGitOk(
+              await runShadow(paths, ["update-ref", "--no-deref", "-d", refName, treeOid], { timeoutMs: 2000 }),
+              "rollback",
+            );
+          }
+          if (!published && importAttempted) {
+            requireGitOk(await runShadow(paths, ["gc", "--prune=now", "--quiet"], { timeoutMs: 5000 }), "gc");
           }
         }
       });
