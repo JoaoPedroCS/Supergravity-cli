@@ -587,6 +587,7 @@ function toPosixRelative(worktreeRoot: string, rawPath: string, fallbackCwd: str
 }
 
 export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, toolCalls: readonly ToolCallRecord[]) {
+  const canonicalCwd = realOrResolved(cwd);
   const diffPaths = new Set<string>();
   const namedPaths = new Set<string>();
   const writes = new Map<string, { before: string | null; after: string }>();
@@ -604,7 +605,7 @@ export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, to
         toolPathTruncated = true;
         continue;
       }
-      const rel = toPosixRelative(worktreeRoot, diff.path, cwd);
+      const rel = toPosixRelative(worktreeRoot, diff.path, canonicalCwd);
       if (rel) {
         diffPaths.add(rel);
         described.add(rel);
@@ -633,7 +634,7 @@ export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, to
       }
     }
     for (const p of tc.diffPaths ?? []) {
-      const rel = toPosixRelative(worktreeRoot, p, cwd);
+      const rel = toPosixRelative(worktreeRoot, p, canonicalCwd);
       if (rel) {
         namedPaths.add(rel);
         if (!described.has(rel)) invalid.add(rel);

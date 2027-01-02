@@ -2889,6 +2889,33 @@ describe("file checkpoints shadow-Git store", () => {
     };
   }
 
+  it.runIf(isPosix)("accepts an aliased state ancestor but rejects redirected checkpoint directories", async () => {
+    const { options, capture, cwd, tool, preview } = checkpointFixture();
+    const alias = path.join(makeTempDir("sgy-alias-"), "var");
+    fs.symlinkSync(options.stateDir, alias);
+    const stateDir = path.join(alias, "nested", "state");
+    const service = createCheckpointService({ ...options, stateDir });
+    const cap = await capture(service);
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+    const repoAlias = path.join(path.dirname(alias), "repo");
+    fs.symlinkSync(cwd, repoAlias);
+    writeFile(cwd, "added", "new");
+    await service.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd: repoAlias,
+      stopReason: "end_turn",
+      toolCalls: [{ ...tool, diffs: [{ path: "added", oldText: null, newText: "new" }] }],
+    });
+    const result = await preview(cap.handle.checkpointId, service);
+    expect(result.files).toMatchObject([{ path: "added", preselected: true }]);
+    result.dispose();
+    const base = path.join(stateDir, "checkpoints");
+    fs.renameSync(base, base + ".orig");
+    fs.symlinkSync(base + ".orig", base);
+    expect((await capture(service)).kind).toBe("failed");
+  });
+
   it.each(["disable", "retention"])(
     "removes unpublished Git objects after %s without pruning live refs",
     async (cause) => {

@@ -41,9 +41,15 @@ function privateDirectory(dir: string, create: boolean) {
   }
 }
 
+function resolveStateParent(state: string) {
+  let parent = path.dirname(state);
+  while (!fs.existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+  return path.join(fs.realpathSync(parent), path.relative(parent, state));
+}
+
 export function workspacePaths(stateDir: string, hash: string) {
   if (!isWorkspaceHash(hash)) throw new Error("Invalid checkpoint workspace");
-  const base = path.resolve(stateDir, "checkpoints");
+  const base = path.join(resolveStateParent(path.resolve(stateDir)), "checkpoints");
   const dir = path.join(base, hash);
   const repoDir = path.join(dir, "repo.git");
   const metaDir = path.join(dir, "meta");
