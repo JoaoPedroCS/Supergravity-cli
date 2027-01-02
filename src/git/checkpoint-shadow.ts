@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { devNull } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isCheckpointId, isWorkspaceHash, scrubGitEnv } from "./checkpoint-fs.js";
@@ -9,7 +8,7 @@ import { runGit } from "./git-command.js";
 
 const SHADOW_GIT_ARGS = [
   "-c",
-  `core.hooksPath=${devNull}`,
+  "core.hooksPath=/dev/null",
   "-c",
   "core.autocrlf=false",
   "-c",

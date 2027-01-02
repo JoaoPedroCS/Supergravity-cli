@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { devNull } from "node:os";
 import path from "node:path";
 import { gitEnvForFolder } from "../acp/workspace.js";
 import { parseSessionId, type SessionId } from "../domain/ids.js";
@@ -74,7 +73,7 @@ export interface EnumeratedCandidates {
 }
 
 const PROMPT_SNIPPET_MAX_CHARS = 100;
-const USER_READ_GIT_ARGS = ["-c", `core.hooksPath=${devNull}`];
+const USER_READ_GIT_ARGS = ["-c", "core.hooksPath=/dev/null"];
 const PRESERVED_DISCOVERY_GIT_VARS = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]);
 
 export function normalizeRootKey(root: string): string {
@@ -92,7 +91,7 @@ export function scrubGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.Pr
   }
   out.LC_ALL = "C";
   out.GIT_CONFIG_NOSYSTEM = "1";
-  out.GIT_CONFIG_GLOBAL = devNull;
+  out.GIT_CONFIG_GLOBAL = "/dev/null";
   out.GIT_TERMINAL_PROMPT = "0";
   return out;
 }
