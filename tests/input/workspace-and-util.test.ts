@@ -2935,6 +2935,30 @@ describe("file checkpoints shadow-Git store", () => {
     }
   });
 
+  it.each(["lock", "pin"])("recovers a dead checkpoint %s owner and protects live owners", async (kind) => {
+    const { cwd, create, options, capture, service } = checkpointFixture({ maxCheckpoints: 1, timeoutMs: 1200 });
+    writeFile(cwd, "f", "one");
+    const first = await create();
+    const root = path.join(options.stateDir, "checkpoints", first.workspaceHash);
+    const ownerFile = (pid: number) =>
+      kind === "lock"
+        ? path.join(root, "write.lock")
+        : path.join(root, "meta", first.checkpointId + ".json." + pid + ".abandoned.pin");
+    const mark = (pid: number) => {
+      fs.writeFileSync(ownerFile(pid), String(pid), { mode: 0o600 });
+      fs.utimesSync(ownerFile(pid), 1, 1);
+    };
+    mark(process.pid);
+    expect((await capture()).kind).toBe("failed");
+    expect(fs.existsSync(ownerFile(process.pid))).toBe(true);
+    fs.unlinkSync(ownerFile(process.pid));
+    const dead = Number(execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }));
+    mark(dead);
+    await create();
+    expect(fs.existsSync(ownerFile(dead))).toBe(false);
+    expect(await service.loadCheckpoint(first.workspaceHash, first.checkpointId)).toBeNull();
+  });
+
   it("never turns malformed summaries into eviction paths or trusts a manifest missing a pinned blob", async () => {
     const { cwd, service, options, create } = checkpointFixture({ maxCheckpoints: 1 });
     writeFile(cwd, "keep", "old");

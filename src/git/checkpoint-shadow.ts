@@ -4,6 +4,7 @@ import { devNull } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isCheckpointId, isWorkspaceHash, scrubGitEnv } from "./checkpoint-fs.js";
+import { defaultIsPidAlive, tryAcquireFileLock } from "../store/state-lock.js";
 import { runGit } from "./git-command.js";
 
 const SHADOW_GIT_ARGS = [
@@ -71,23 +72,30 @@ export function workspacePaths(stateDir: string, hash: string) {
 type Paths = ReturnType<typeof workspacePaths>;
 
 export async function withWorkspaceLock<T>(paths: Paths, timeLeft: () => number, fn: () => Promise<T>): Promise<T> {
-  const lock = path.join(paths.dir, "write.lock");
+  const target = path.join(paths.dir, "write");
   for (;;) {
     paths.validate();
-    try {
-      fs.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (timeLeft() <= 0) throw new Error("Checkpoint lock timed out");
-      await delay(Math.min(10, timeLeft()));
+    const lock = tryAcquireFileLock(target, { acceptLegacyPid: true });
+    if (lock.status === "acquired") {
+      try {
+        removeAbandonedPins(paths);
+        return await fn();
+      } finally {
+        paths.validate();
+        lock.handle.release();
+      }
     }
+    if (timeLeft() <= 0) throw new Error("Checkpoint lock timed out");
+    await delay(Math.min(10, timeLeft()));
   }
-  try {
-    return await fn();
-  } finally {
-    paths.validate();
-    fs.unlinkSync(lock);
+}
+
+function removeAbandonedPins(paths: Paths) {
+  for (const name of fs.readdirSync(paths.metaDir)) {
+    const match = /^(.+)\.json\.([1-9]\d{0,9})\.[^.]+\.pin$/.exec(name);
+    if (match && isCheckpointId(match[1]) && defaultIsPidAlive(Number(match[2])) === false) {
+      fs.rmSync(path.join(paths.metaDir, name), { force: true });
+    }
   }
 }
 
