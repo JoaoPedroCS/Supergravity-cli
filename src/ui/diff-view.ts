@@ -96,12 +96,14 @@ export function buildSplitDiffDocument(diff: FileDiff, name: string, theme: Mode
   return buildDiffDocument(diff, name, theme, Math.max(10, width));
 }
 
+type DiffViewLine = ViewLine & { source?: DiffLine; paired?: DiffLine };
+
 export function buildDiffDocument(
   diff: FileDiff,
   name = "",
   theme?: ModelTheme,
   splitWidth?: number,
-): { lines: ViewLine[]; hunkStarts: number[] } {
+): { lines: DiffViewLine[]; hunkStarts: number[] } {
   if (diff.kind === "notice") {
     return { lines: [{ text: stripTerminalControls(diff.message), tone: "faint" }], hunkStarts: [] };
   }
@@ -111,7 +113,7 @@ export function buildDiffDocument(
       widest = Math.max(widest, String(line.oldNo ?? "").length, String(line.newNo ?? "").length);
   }
   const num = (n: number | undefined) => String(n ?? "").padStart(widest);
-  const lines: ViewLine[] = [];
+  const lines: DiffViewLine[] = [];
   const hunkStarts: number[] = [];
   for (const hunk of diff.hunks) {
     if (hunk.header) {
@@ -152,13 +154,15 @@ export function buildDiffDocument(
     for (let i = 0; i < hunk.lines.length; ) {
       const line = hunk.lines[i]!;
       if (line.kind === "meta") {
-        lines.push({ text: shownText(line.text), tone: "faint" });
+        lines.push({ text: shownText(line.text), tone: "faint", source: line });
         i++;
         continue;
       }
       if (line.kind === "context") {
-        if (splitWidth) lines.push(...splitRows(render(line), render({ ...line, oldNo: line.newNo }), splitWidth));
-        else lines.push(render(line));
+        const rows = splitWidth
+          ? splitRows(render(line), render({ ...line, oldNo: line.newNo }), splitWidth)
+          : [render(line)];
+        for (const row of rows) lines.push({ ...row, source: line });
         i++;
         continue;
       }
@@ -170,10 +174,15 @@ export function buildDiffDocument(
         right = after.map((l, k) => render(l, before[k]));
       if (splitWidth) {
         for (let k = 0; k < Math.max(left.length, right.length); k++)
-          lines.push(...splitRows(left[k], right[k], splitWidth));
+          for (const row of splitRows(left[k], right[k], splitWidth))
+            lines.push({
+              ...row,
+              source: before[k] ?? after[k]!,
+              ...(before[k] && after[k] ? { paired: after[k] } : {}),
+            });
       } else {
-        for (const l of left) lines.push(l);
-        for (const l of right) lines.push(l);
+        left.forEach((row, k) => lines.push({ ...row, source: before[k]! }));
+        right.forEach((row, k) => lines.push({ ...row, source: after[k]! }));
       }
     }
   }

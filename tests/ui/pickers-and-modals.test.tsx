@@ -4688,6 +4688,55 @@ describe("/diff overlay", () => {
     await tty.unmount();
   });
 
+  it.each(["resize", "toggle"])("keeps the scrolled hunk across a split %s", async (change) => {
+    const quote = vi.fn(() => true);
+    const reader = readerFor(REPO);
+    const changes = (start: number, count: number) => ({
+      header: `@@ -${start},${count} +${start},${count} @@`,
+      lines: [
+        ...Array.from({ length: count }, (_, i) => ({
+          kind: "del" as const,
+          oldNo: start + i,
+          text: "before-" + (start + i),
+        })),
+        ...Array.from({ length: count }, (_, i) => ({
+          kind: "add" as const,
+          newNo: start + i,
+          text: "after-" + (start + i),
+        })),
+      ],
+    });
+    reader.readDiff = async () => ({ kind: "patch", hunks: [changes(1, 6), changes(90, 12)] });
+    const element = (columns: number) => (
+      <DiffOverlay
+        folder="/work/repo"
+        columns={columns}
+        maxHeightRows={14}
+        reader={reader}
+        onQuote={quote}
+        onClose={vi.fn()}
+      />
+    );
+    const tty = await renderTty(element(140), { columns: 140, rows: 24 });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("before-1"));
+    await press(tty, "v");
+    await waitForFrame(tty.getLastFrame, (f) => /before-1.*│.*after-1/.test(f));
+    await press(tty, "\r");
+    await press(tty, "n");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("hunk 2/2"));
+    await press(tty, "\u001b[B");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("before-90") && !f.includes("@@ -90"));
+    if (change === "resize") await act(async () => tty.rerender(element(139)));
+    else await press(tty, "v");
+    await waitForFrame(tty.getLastFrame, (f) => !/before-90.*│.*after-90/.test(f));
+    const frame = tty.getLastFrame();
+    await press(tty, "a");
+    expect(quote).toHaveBeenCalledExactlyOnceWith("@a.txt#L90-101");
+    expect(frame).toContain("before-90");
+    expect(frame).not.toContain("@@ -90");
+    await tty.unmount();
+  });
+
   it("switches split at 140, falls back at 139 and quotes the selected new range once", async () => {
     const quote = vi.fn(() => true),
       close = vi.fn();

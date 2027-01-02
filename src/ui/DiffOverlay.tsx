@@ -110,7 +110,10 @@ export function DiffOverlay({
   const [diff, setDiff] = useState<{ file: ChangedFile; diff: FileDiff; action?: DiffAction; refusal?: string } | null>(
     null,
   );
-  const [top, setTop] = useState<PagerPosition | null>(null);
+  const [top, setTop] = useState<{
+    position: PagerPosition;
+    lines: ReturnType<typeof buildDiffDocument>["lines"];
+  } | null>(null);
   const [hunkIndex, setHunkIndex] = useState<number | null>(null);
   const closedRef = useRef(false);
 
@@ -238,18 +241,27 @@ export function DiffOverlay({
     return { line: start, offset: 0 };
   };
   const selectedStart = hunkIndex === null ? undefined : hunkStarts[hunkIndex];
-  const pageTop = clampTop(doc, selectedStart === undefined ? (top ?? hunkTop(0)) : hunkTop(selectedStart), diffHeight);
+  const anchoredTop = () => {
+    if (!top) return hunkTop(selectedStart ?? 0);
+    if (top.lines === lines) return top.position;
+    const source = top.lines[top.position.line]?.source;
+    if (!source) return { line: selectedStart ?? top.position.line, offset: 0 };
+    const line = lines.findIndex((row) => row.source === source || row.paired === source);
+    return { line: line < 0 ? (selectedStart ?? 0) : line, offset: top.position.offset };
+  };
+  const pageTop = clampTop(doc, anchoredTop(), diffHeight);
   const topRef = useRef(pageTop);
   topRef.current = pageTop;
   const hunkRef = useRef(hunkIndex);
   hunkRef.current = hunkIndex;
 
-  const scrollTo = useCallback((next: PagerPosition, hunk: number | null = null) => {
+  const scrollTo = (next: PagerPosition, jump?: number) => {
+    const hunk = jump ?? hunkStarts.findLastIndex((start) => start <= next.line);
     topRef.current = next;
-    hunkRef.current = hunk;
-    setTop(next);
-    setHunkIndex(hunk);
-  }, []);
+    hunkRef.current = hunk < 0 ? null : hunk;
+    setTop(jump === undefined ? { position: next, lines } : null);
+    setHunkIndex(hunkRef.current);
+  };
 
   const action = shown?.kind === "patch" && diff?.file === file ? diff?.action : undefined;
   const apply = (discard: boolean) => {
