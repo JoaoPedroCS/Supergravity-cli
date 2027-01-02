@@ -8,6 +8,7 @@ import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
+import type { CheckpointService } from "../../git/checkpoints.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { type LocalConfig, type LocalConfigPatch, resolveOrchestratorConfig } from "../../store/local-config.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
@@ -44,6 +45,11 @@ const LazyToolCallViewer = React.lazy(() =>
 const LazyDiffOverlay = React.lazy(() =>
   import("../DiffOverlay.js").then(({ DiffOverlay }) => ({
     default: DiffOverlay,
+  })),
+);
+const LazyRestoreOverlay = React.lazy(() =>
+  import("../RestoreOverlay.js").then(({ RestoreOverlay }) => ({
+    default: RestoreOverlay,
   })),
 );
 const LazyContextPanel = React.lazy(() =>
@@ -148,6 +154,8 @@ export interface OverlayHostProps {
   agentInfo: AgentInfo | null;
   accountTier: AccountTier | null;
   localHistoryStore?: LocalHistoryStore | undefined;
+  checkpointService?: CheckpointService | undefined;
+  onRestoreNotice?: ((message: string) => void) | undefined;
   imagesSupported?: boolean;
   editDraft?: EditDraft;
   agentsDraftBinding?: DraftBinding;
@@ -185,6 +193,8 @@ function OverlayHostContent({
   agentInfo,
   accountTier,
   localHistoryStore,
+  checkpointService,
+  onRestoreNotice,
   imagesSupported = false,
   editDraft,
   agentsDraftBinding,
@@ -392,6 +402,26 @@ function OverlayHostContent({
           folder={session?.cwd || launchFolder}
           columns={columns}
           maxHeightRows={overlayBudgetRows}
+          onClose={handlers.onClose}
+        />
+      );
+    case "restore":
+      return (
+        <LazyRestoreOverlay
+          key={overlay.instanceId}
+          instanceId={overlay.instanceId}
+          enabled={localConfig.fileCheckpoints}
+          checkpointService={checkpointService}
+          folder={session?.cwd || launchFolder}
+          sessionId={session?.sessionId ?? null}
+          store={store}
+          columns={columns}
+          maxHeightRows={overlayBudgetRows}
+          isCurrent={() =>
+            store.getActiveSessionId() === (session?.sessionId ?? null) &&
+            (handlers.isCurrentOverlay?.(overlay.instanceId) ?? true)
+          }
+          onComplete={onRestoreNotice}
           onClose={handlers.onClose}
         />
       );

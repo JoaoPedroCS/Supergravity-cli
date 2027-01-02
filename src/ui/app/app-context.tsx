@@ -1,6 +1,7 @@
 import React, { createContext, useContext } from "react";
 import type { RemoteControl } from "../../acp/remote-control.js";
 import type { AbsolutePath, SessionId, WorkspaceRoot } from "../../domain/ids.js";
+import type { CheckpointService } from "../../git/checkpoints.js";
 import type { LocalHistoryStore } from "../../store/local-history.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
@@ -33,6 +34,7 @@ export interface AppActionsContextValue {
   readonly remoteControl: RemoteControl | undefined;
   readonly statsStore: LocalStatsStore | undefined;
   readonly localHistoryStore: LocalHistoryStore | undefined;
+  readonly checkpointService: CheckpointService | undefined;
   readonly appVersion: string | undefined;
   readonly agyVersion: string | undefined;
   readonly detectedBackground: ThemeBackground;

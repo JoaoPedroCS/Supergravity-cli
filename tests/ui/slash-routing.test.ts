@@ -375,6 +375,10 @@ const DISPATCH: DispatchRow[] = [
   { input: "/commands", opened: [{ kind: "help" }] },
   { input: "/help", mode: "none", opened: [{ kind: "help" }] },
   { input: "/commands", mode: "none", opened: [{ kind: "help" }] },
+  { input: "/restore", opened: [{ kind: "restore" }] },
+  { input: "/restore extra", banner: /Usage: \/restore/ },
+  { input: "/restore", mode: "none", result: "needs_session" },
+  { input: "/restore", commands: ["restore"], opened: [{ kind: "restore" }] },
   {
     input: "/plan",
     commands: [],

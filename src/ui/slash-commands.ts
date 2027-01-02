@@ -179,6 +179,10 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
     description: "Rebuild this session's transcript from agy's history",
   },
   {
+    name: "restore",
+    description: "Restore local files from a pre-turn checkpoint (files only, not chat)",
+  },
+  {
     name: "restart",
     description: "Restart agy acp and reload open sessions",
     destructive: true,

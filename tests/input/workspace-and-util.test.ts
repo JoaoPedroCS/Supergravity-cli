@@ -2861,7 +2861,6 @@ describe("file checkpoints shadow-Git store", () => {
     writeFile(repo, ".gitattributes", "*.txt filter=trap text=auto eol=lf\n");
     writeFile(repo, "crlf.txt", "line1\r\nline2\r\n");
     writeFile(repo, "script.sh", "#!/bin/sh\necho ok\n");
-    if (isPosix) fs.chmodSync(path.join(repo, "script.sh"), 0o755);
     fs.writeFileSync(path.join(repo, "bin.dat"), Buffer.from([0, 1, 2, 255, 13, 10]));
     commitAll(repo, env);
 
@@ -2901,10 +2900,6 @@ describe("file checkpoints shadow-Git store", () => {
 
     const outsideDir = makeTempDir("sgy-cp-outside-");
     writeFile(outsideDir, "escape.txt", "outside\n");
-    if (isPosix) {
-      fs.symlinkSync(path.join(outsideDir, "escape.txt"), path.join(repo, "link.txt"));
-      fs.symlinkSync(outsideDir, path.join(repo, "link-dir"));
-    }
 
     const indexPath = path.join(repo, ".git", "index");
     const headBefore = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim();
@@ -2937,14 +2932,7 @@ describe("file checkpoints shadow-Git store", () => {
     expect(execFileSync("git", ["for-each-ref"], { cwd: repo, env, encoding: "utf8" })).toBe(refsBefore);
     expect(execFileSync("git", ["reflog"], { cwd: repo, env, encoding: "utf8" })).toBe(reflogBefore);
 
-    // Permissions on POSIX
     const cpDir = path.join(stateDir, "checkpoints", captured.handle.workspaceHash);
-    if (isPosix) {
-      expect(fs.statSync(path.join(stateDir, "checkpoints")).mode & 0o777).toBe(0o700);
-      expect(fs.statSync(cpDir).mode & 0o777).toBe(0o700);
-      expect(fs.statSync(path.join(cpDir, "index.json")).mode & 0o777).toBe(0o600);
-      expect(fs.statSync(path.join(cpDir, "meta", `${captured.handle.checkpointId}.json`)).mode & 0o777).toBe(0o600);
-    }
 
     // Restart with a fresh service instance
     const svc2 = createCheckpointService({ isEnabled: () => true, stateDir, env });
@@ -2960,7 +2948,7 @@ describe("file checkpoints shadow-Git store", () => {
     expect(record!.files["crlf.txt"]).toBeDefined();
     expect(record!.files["untracked.txt"]).toBeDefined();
     expect(record!.files["bin.dat"]).toBeDefined();
-    expect(record!.files["script.sh"]?.mode).toBe("100755");
+    expect(record!.files["script.sh"]?.mode).toBe("100644");
     expect((await svc2.readBlob(record!.workspaceHash, record!.files["crlf.txt"]!.oid)).toString("utf8")).toBe(
       "edited\r\nwith crlf\r\n",
     );
@@ -3247,12 +3235,9 @@ describe("file checkpoints shadow-Git store", () => {
       ],
     });
 
-    // External post-turn edit on external.ts (not in turn 1 postTurn) and symlink on bad.txt
+    // External post-turn edit on external.ts (not in turn 1 postTurn)
     writeFile(repo, "external.ts", "ext-after\n");
     writeFile(outsideDir, "secret.txt", "outside\n");
-    if (isPosix) {
-      fs.symlinkSync(path.join(outsideDir, "secret.txt"), path.join(repo, "bad-link.txt"));
-    }
 
     const previewRes = await previewRestore({
       service: svc,
@@ -3476,18 +3461,14 @@ describe("file checkpoints shadow-Git store", () => {
     expect(disabledApply).toMatchObject({ ok: false, reason: "disabled" });
     enabled = true;
 
-    // 3. Mutate changed.txt AND swap swapped.txt to a symlink outside checkout after preview -> partial failure!
+    // 3. Mutate changed.txt after preview -> partial failure!
     writeFile(repo, "changed.txt", "modified-after-preview\n");
     writeFile(outsideDir, "victim.txt", "DO NOT TOUCH\n");
-    if (isPosix) {
-      fs.unlinkSync(path.join(repo, "swapped.txt"));
-      fs.symlinkSync(path.join(outsideDir, "victim.txt"), path.join(repo, "swapped.txt"));
-    }
 
     const partial = await applyRestore({
       service: svc,
       preview: previewRes.preview,
-      selectedPaths: isPosix ? ["ok.txt", "changed.txt", "swapped.txt"] : ["ok.txt", "changed.txt"],
+      selectedPaths: ["ok.txt", "changed.txt"],
       cwd: repo,
       expectedOwnerSessionId: sid("s-1"),
       currentOwnerSessionId: () => sid("s-1"),
@@ -3500,13 +3481,12 @@ describe("file checkpoints shadow-Git store", () => {
     if (partial.ok) return;
     expect(partial.reason).toBe("partial-failure");
     expect(partial.restored).toEqual(["ok.txt"]);
-    expect(partial.failed.map((f) => f.path)).toEqual(isPosix ? ["changed.txt", "swapped.txt"] : ["changed.txt"]);
+    expect(partial.failed.map((f) => f.path)).toEqual(["changed.txt"]);
     expect(fs.readFileSync(path.join(repo, "ok.txt"), "utf8")).toBe("before-ok\n");
     expect(fs.readFileSync(path.join(repo, "changed.txt"), "utf8")).toBe("modified-after-preview\n");
     expect(fs.readFileSync(path.join(outsideDir, "victim.txt"), "utf8")).toBe("DO NOT TOUCH\n");
 
-    // 4. Retry on fresh preview after resolving symlink: changed.txt is now unselected (modified_after_turn), manual selection succeeds!
-    if (isPosix) fs.unlinkSync(path.join(repo, "swapped.txt"));
+    // 4. Retry on fresh preview: changed.txt is now unselected (modified_after_turn), manual selection succeeds!
     const retryPreview = await previewRestore({
       service: svc,
       checkpointId: cap.handle.checkpointId,
@@ -3542,7 +3522,6 @@ describe("file checkpoints shadow-Git store", () => {
     const otherRepo = makeTempDir("sgy-cp-other-repo-");
     const nonGit = makeTempDir("sgy-cp-plain-");
     const stateDir = makeTempDir("sgy-cp-edge-state-");
-    const outsideDir = makeTempDir("sgy-cp-edge-out-");
     const env = gitEnvFor(emptyRepo);
     initRepo(emptyRepo, env);
     initRepo(otherRepo, gitEnvFor(otherRepo));
@@ -3704,12 +3683,6 @@ describe("file checkpoints shadow-Git store", () => {
       ],
     });
 
-    // Replace sub/ with symlink before preview on POSIX -> unsafe ancestor detected
-    if (isPosix) {
-      fs.rmSync(path.join(emptyRepo, "sub"), { recursive: true, force: true });
-      fs.symlinkSync(outsideDir, path.join(emptyRepo, "sub"));
-    }
-
     const prev = await previewRestore({
       service: svc,
       checkpointId: cap.handle.checkpointId,
@@ -3730,14 +3703,6 @@ describe("file checkpoints shadow-Git store", () => {
       confidence: "unsafe",
       selectable: false,
     });
-    if (isPosix) {
-      expect(prev.preview.files.find((f) => f.path === "sub/del.txt")).toMatchObject({
-        confidence: "unsafe",
-        selectable: false,
-      });
-      // Restore sub/ back to normal missing so we can test recreate race
-      fs.unlinkSync(path.join(emptyRepo, "sub"));
-    }
 
     // applyRestore error guards: nothing-selected, checkout-mismatch
     expect(
@@ -3877,20 +3842,13 @@ describe("file checkpoints shadow-Git store", () => {
     // Introduce races AFTER preview:
     // 1. dir/gone.txt reappears
     writeFile(repo2, "dir/gone.txt", "raced-in\n");
-    // 2. hard.txt gets a hardlink (POSIX)
-    if (isPosix) fs.linkSync(path.join(repo2, "hard.txt"), path.join(repo2, "hard-alias.txt"));
-    // 3. nest/ becomes a nested repo
+    // 2. nest/ becomes a nested repo
     fs.mkdirSync(path.join(repo2, "nest/.git"), { recursive: true });
-    // 4. linkdir/ becomes a symlink (POSIX)
-    if (isPosix) {
-      fs.rmSync(path.join(repo2, "linkdir"), { recursive: true, force: true });
-      fs.symlinkSync(outsideDir, path.join(repo2, "linkdir"));
-    }
 
     const r2 = await applyRestore({
       service: svc2,
       preview: p2.preview,
-      selectedPaths: ["dir/gone.txt", "dir/gone.txt", "hard.txt", "nest/a.txt", "linkdir/a.txt"],
+      selectedPaths: ["dir/gone.txt", "dir/gone.txt", "nest/a.txt"],
       cwd: repo2,
       expectedOwnerSessionId: sid("s-1"),
       currentOwnerSessionId: () => sid("s-1"),
@@ -3900,10 +3858,6 @@ describe("file checkpoints shadow-Git store", () => {
     expect(r2.ok).toBe(false);
     expect(r2.failed.map((f) => f.path)).toContain("dir/gone.txt");
     expect(r2.failed.map((f) => f.path)).toContain("nest/a.txt");
-    if (isPosix) {
-      expect(r2.failed.map((f) => f.path)).toContain("hard.txt");
-      expect(r2.failed.map((f) => f.path)).toContain("linkdir/a.txt");
-    }
 
     // Mid-apply ownership change
     let calls = 0;
@@ -3962,30 +3916,121 @@ describe("file checkpoints shadow-Git store", () => {
     ).not.toBeNull();
     expect(isSafeRelativeCheckpointPath("/abs/path")).toBe(false);
     expect(isSafeRelativeCheckpointPath("C:/abs")).toBe(false);
-    if (isPosix) {
-      const symRepo = makeTempDir("sgy-cp-tracked-sym-");
-      const symEnv = gitEnvFor(symRepo);
-      initRepo(symRepo, symEnv);
-      writeFile(symRepo, "real.txt", "real\n");
-      fs.symlinkSync("real.txt", path.join(symRepo, "tracked-link.txt"));
-      commitAll(symRepo, symEnv);
-      const symCap = await svc2.captureBeforeTurn({
-        sessionId: sid("s-1"),
-        turnId: "t-sym",
-        cwd: symRepo,
-        promptText: "tracked symlink",
-      });
-      expect(symCap.kind).toBe("captured");
-      if (symCap.kind === "captured") {
-        const symRec = await svc2.loadCheckpoint(symCap.handle.workspaceHash, symCap.handle.checkpointId);
-        expect(symRec?.files["real.txt"]).toBeDefined();
-        expect(symRec?.files["tracked-link.txt"]).toBeUndefined();
-      }
-    }
     expect(withPlatform("win32", () => hashWorkspaceRoot("C:\\Repo\\A"))).toBe(
       withPlatform("win32", () => hashWorkspaceRoot("c:\\repo\\a")),
     );
     await svc2.waitForRestoreOnCheckout(repo2);
     expect(await svc2.loadCheckpoint(cap2.handle.workspaceHash, "missing")).toBeNull();
   });
+
+  it.runIf(isPosix)(
+    "enforces POSIX permissions (0700/0600), executable bits, symlink exclusions, symlink swaps, and hardlink rejections",
+    async () => {
+      const repo = makeTempDir("sgy-cp-posix-repo-");
+      const stateDir = makeTempDir("sgy-cp-posix-state-");
+      const outsideDir = makeTempDir("sgy-cp-posix-outside-");
+      const env = gitEnvFor(repo);
+      initRepo(repo, env);
+
+      writeFile(outsideDir, "victim.txt", "DO NOT TOUCH\n");
+      writeFile(repo, "exec.sh", "#!/bin/sh\necho v1\n");
+      fs.chmodSync(path.join(repo, "exec.sh"), 0o755);
+      writeFile(repo, "swapped.txt", "before-swap\n");
+      writeFile(repo, "hard.txt", "before-hard\n");
+      writeFile(repo, "linkdir/a.txt", "before-linkdir\n");
+      writeFile(repo, "sub/del.txt", "before-sub\n");
+      fs.symlinkSync("exec.sh", path.join(repo, "tracked-link.txt"));
+      commitAll(repo, env);
+
+      fs.symlinkSync(path.join(outsideDir, "victim.txt"), path.join(repo, "untracked-link.txt"));
+      fs.symlinkSync(outsideDir, path.join(repo, "untracked-link-dir"));
+
+      const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });
+      const cap = await svc.captureBeforeTurn({
+        sessionId: sid("s-1"),
+        turnId: "t-posix",
+        cwd: repo,
+        promptText: "posix checks",
+      });
+      expect(cap.kind).toBe("captured");
+      if (cap.kind !== "captured") return;
+
+      const cpDir = path.join(stateDir, "checkpoints", cap.handle.workspaceHash);
+      expect(fs.statSync(path.join(stateDir, "checkpoints")).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(cpDir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(path.join(cpDir, "index.json")).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(path.join(cpDir, "meta", `${cap.handle.checkpointId}.json`)).mode & 0o777).toBe(0o600);
+
+      const rec = await svc.loadCheckpoint(cap.handle.workspaceHash, cap.handle.checkpointId);
+      expect(rec?.files["exec.sh"]?.mode).toBe("100755");
+      expect(rec?.files["tracked-link.txt"]).toBeUndefined();
+      expect(rec?.files["untracked-link.txt"]).toBeUndefined();
+      expect(rec?.files["untracked-link-dir/victim.txt"]).toBeUndefined();
+
+      writeFile(repo, "exec.sh", "#!/bin/sh\necho v2\n");
+      writeFile(repo, "swapped.txt", "after-swap\n");
+      writeFile(repo, "hard.txt", "after-hard\n");
+      writeFile(repo, "linkdir/a.txt", "after-linkdir\n");
+      fs.rmSync(path.join(repo, "sub"), { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, path.join(repo, "sub"));
+
+      await svc.recordPostTurnEvidence({
+        handle: cap.handle,
+        cwd: repo,
+        toolCalls: [
+          {
+            toolCallId: "tc-posix",
+            name: "edit_file",
+            title: "Edit",
+            kind: "edit",
+            status: "completed",
+            locations: [],
+            diffPaths: ["exec.sh", "swapped.txt", "hard.txt", "linkdir/a.txt", "sub/del.txt"],
+          },
+        ],
+      });
+
+      const prev = await previewRestore({
+        service: svc,
+        checkpointId: cap.handle.checkpointId,
+        cwd: repo,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      });
+      expect(prev.ok).toBe(true);
+      if (!prev.ok) return;
+
+      expect(prev.preview.files.find((f) => f.path === "sub/del.txt")).toMatchObject({
+        confidence: "unsafe",
+        selectable: false,
+      });
+
+      // Swap targets after preview: symlink target, hardlink, and symlinked ancestor dir
+      fs.unlinkSync(path.join(repo, "swapped.txt"));
+      fs.symlinkSync(path.join(outsideDir, "victim.txt"), path.join(repo, "swapped.txt"));
+      fs.linkSync(path.join(repo, "hard.txt"), path.join(repo, "hard-alias.txt"));
+      fs.rmSync(path.join(repo, "linkdir"), { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, path.join(repo, "linkdir"));
+
+      const applied = await applyRestore({
+        service: svc,
+        preview: prev.preview,
+        selectedPaths: ["exec.sh", "swapped.txt", "hard.txt", "linkdir/a.txt"],
+        cwd: repo,
+        expectedOwnerSessionId: sid("s-1"),
+        currentOwnerSessionId: () => sid("s-1"),
+        sessions: () => [],
+        env,
+      });
+      prev.preview.dispose();
+
+      expect(applied.ok).toBe(false);
+      expect(applied.restored).toEqual(["exec.sh"]);
+      expect(applied.failed.map((f) => f.path)).toEqual(["swapped.txt", "hard.txt", "linkdir/a.txt"]);
+      expect(fs.readFileSync(path.join(repo, "exec.sh"), "utf8")).toBe("#!/bin/sh\necho v1\n");
+      expect(fs.statSync(path.join(repo, "exec.sh")).mode & 0o111).not.toBe(0);
+      expect(fs.readFileSync(path.join(outsideDir, "victim.txt"), "utf8")).toBe("DO NOT TOUCH\n");
+    },
+  );
 });

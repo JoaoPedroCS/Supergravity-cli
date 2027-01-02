@@ -5,6 +5,7 @@ import type { AbsolutePath, WorkspaceRoot } from "../domain/ids.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
 import type { DoctorReport } from "../engine/doctor.js";
+import type { CheckpointService } from "../git/checkpoints.js";
 import type { ClipboardContent } from "../input/clipboard.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { LocalConfigStore } from "../store/local-config.js";
@@ -64,6 +65,7 @@ export interface AppProps {
   localConfigStore?: LocalConfigStore;
   openSessionsStore?: LocalOpenSessionsStore;
   localHistoryStore?: LocalHistoryStore;
+  checkpointService?: CheckpointService;
   launchAutoCompact?: ParsedAutoCompactOverride | null;
   statsStore?: LocalStatsStore;
   appVersion?: string;
