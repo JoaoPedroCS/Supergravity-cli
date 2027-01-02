@@ -14302,6 +14302,42 @@ describe("AcpClient pre-turn file checkpoints", () => {
     return dir;
   }
 
+  it.each(["line\n", "line\r\n"])("matches raw tool CRLF bytes against %j before display cleanup", async (disk) => {
+    const repo = makeRepo();
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-cp-crlf-") });
+    const { server, client } = await createConnectedClient(
+      {
+        onSessionPrompt(msg, child) {
+          const file = path.join(repo, "created");
+          fs.writeFileSync(file, disk);
+          child.notify("session/update", {
+            sessionId: msg.params?.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "edit",
+              kind: "edit",
+              title: "Create",
+              status: "completed",
+              content: [{ type: "diff", path: file, oldText: null, newText: "line\r\n" }],
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { checkpointService: svc },
+    );
+    await client.start();
+    try {
+      await client.sendPrompt(await client.createSession(absPath(repo)), "create");
+      const [summary] = await svc.listCheckpoints(repo);
+      const record = await svc.loadCheckpoint(summary!.workspaceHash, summary!.id);
+      expect(record?.postTurn?.files.created?.source).toBe(disk === "line\n" ? "tool_path" : "tool_diff");
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("captures before session/prompt, skips internalKeepalive, honors mid-session toggle, and warns non-blockingly on non-Git or failure", async () => {
     const repo = makeRepo();
     const nonGit = mkTmp("sgy-acp-cp-nongit-");

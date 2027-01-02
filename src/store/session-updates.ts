@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   AvailableCommand,
   HeldEscape,
@@ -288,19 +289,32 @@ function safeToolCall(record: ToolCallRecord, existing?: ToolCallRecord): ToolCa
   const clean = (text: string) => cleanTranscriptText(text, { keepLayout: true });
   return {
     ...record,
-    diffs: record.diffs.map((diff) => ({
-      ...diff,
-      oldText: diff.oldText === null ? null : clean(diff.oldText),
-      newText: clean(diff.newText),
-      ...(diff.precomputed
-        ? {
-            precomputed: {
-              ...diff.precomputed,
-              ops: diff.precomputed.ops.map((op) => ({ ...op, line: clean(op.line) })),
-            },
-          }
-        : {}),
-    })),
+    diffs: record.diffs.map((diff) => {
+      const oldText = diff.oldText === null ? null : clean(diff.oldText);
+      const newText = clean(diff.newText);
+      const changed = oldText !== diff.oldText || newText !== diff.newText;
+      return {
+        ...diff,
+        oldText,
+        newText,
+        ...(changed && !diff.precomputed && !diff.rawDigests
+          ? {
+              rawDigests: {
+                before: diff.oldText === null ? null : createHash("sha256").update(diff.oldText).digest("hex"),
+                after: createHash("sha256").update(diff.newText).digest("hex"),
+              },
+            }
+          : {}),
+        ...(diff.precomputed
+          ? {
+              precomputed: {
+                ...diff.precomputed,
+                ops: diff.precomputed.ops.map((op) => ({ ...op, line: clean(op.line) })),
+              },
+            }
+          : {}),
+      };
+    }),
   };
 }
 

@@ -532,12 +532,15 @@ export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, to
         ) {
           invalid.add(rel);
         } else {
-          const before = diff.oldText === null ? null : createHash("sha256").update(diff.oldText).digest("hex");
+          const { before, after } = diff.rawDigests ?? {
+            before: diff.oldText === null ? null : createHash("sha256").update(diff.oldText).digest("hex"),
+            after: createHash("sha256").update(diff.newText).digest("hex"),
+          };
           const previous = writes.get(rel);
           if (previous && previous.after !== before) invalid.add(rel);
           writes.set(rel, {
             before: previous ? previous.before : before,
-            after: createHash("sha256").update(diff.newText).digest("hex"),
+            after,
           });
         }
         callAttributed = true;

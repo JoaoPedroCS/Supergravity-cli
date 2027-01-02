@@ -55,6 +55,7 @@ export interface ToolCallDiff {
   pathTruncated?: true;
   oldText: string | null;
   newText: string;
+  rawDigests?: { before: string | null; after: string };
   precomputed?: {
     added: number;
     removed: number;
