@@ -446,6 +446,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     colorblind: false,
     showHints: true,
     sharedCheckoutWarning: true,
+    fileCheckpoints: false,
   };
   return {
     initialTab: "status",
@@ -2169,6 +2170,7 @@ describe("<SettingsModal />", () => {
     colorblind: false,
     showHints: true,
     sharedCheckoutWarning: true,
+    fileCheckpoints: false,
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
@@ -4317,6 +4319,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
           colorblind: false,
           showHints: true,
           sharedCheckoutWarning: true,
+          fileCheckpoints: false,
         },
       });
       let instance!: ReturnType<typeof render>;
@@ -4346,6 +4349,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
         colorblind: false,
         showHints: true,
         sharedCheckoutWarning: true,
+        fileCheckpoints: false,
       },
     });
     let instance!: ReturnType<typeof render>;
@@ -4370,6 +4374,24 @@ describe("SettingsModal Config tab keys in one chunk", () => {
       });
     }
     expect(props.onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: "300K" });
+  });
+
+  it("filters and toggles File checkpoints in Settings > Config", async () => {
+    const props = makeProps({ initialTab: "config" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    await act(async () => {
+      instance.stdin.write("/file checkpoints");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("File checkpoints:");
+    expect(frame).toContain("off");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ fileCheckpoints: true });
   });
 });
 

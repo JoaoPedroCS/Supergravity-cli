@@ -201,6 +201,9 @@ export function useConfigTab({
       case "sharedCheckoutWarning":
         onUpdateConfig({ sharedCheckoutWarning: !localConfig.sharedCheckoutWarning });
         break;
+      case "fileCheckpoints":
+        onUpdateConfig({ fileCheckpoints: !localConfig.fileCheckpoints });
+        break;
       case "colorblind":
         onUpdateConfig({ colorblind: !localConfig.colorblind });
         break;

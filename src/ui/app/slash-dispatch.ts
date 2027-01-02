@@ -414,6 +414,7 @@ function formatConfigValue(localConfig: LocalConfig | undefined, key: ConfigKey)
   if (key === "theme") return localConfig?.theme ?? "auto";
   if (key === "colorblind") return String(localConfig?.colorblind ?? false);
   if (key === "sharedCheckoutWarning") return String(localConfig?.sharedCheckoutWarning ?? true);
+  if (key === "fileCheckpoints") return String(localConfig?.fileCheckpoints ?? false);
   const orch = resolveOrchestratorConfig(localConfig ?? {});
   switch (key) {
     case "orchestrator.enabled":
@@ -530,6 +531,11 @@ function parseConfigSetPatch(
     const val = parseConfigBoolean(rawValue);
     if (val === undefined) return { error: "sharedCheckoutWarning expects true|false|on|off" };
     return { patch: { sharedCheckoutWarning: val }, formatted: String(val) };
+  }
+  if (key === "fileCheckpoints") {
+    const val = parseConfigBoolean(rawValue);
+    if (val === undefined) return { error: "fileCheckpoints expects true|false|on|off" };
+    return { patch: { fileCheckpoints: val }, formatted: String(val) };
   }
   const orch = parseOrchestratorSetPatch(key, rawValue, availableModelIds);
   if ("error" in orch) return orch;

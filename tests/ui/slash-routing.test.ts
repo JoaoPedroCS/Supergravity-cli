@@ -721,6 +721,23 @@ describe("/config get|set", () => {
       { mode: "none" },
     ],
     ["/config set sharedCheckoutWarning maybe", { banner: /sharedCheckoutWarning expects true\|false\|on\|off/ }],
+    ["/config get fileCheckpoints", { feedback: /^fileCheckpoints = false$/ }],
+    ["/config get fileCheckpoints", { feedback: /^fileCheckpoints = false$/ }, { mode: "none" }],
+    [
+      "/config set fileCheckpoints true",
+      { feedback: /^Set fileCheckpoints = true$/, config: { fileCheckpoints: true } },
+    ],
+    ["/config set fileCheckpoints on", { feedback: /^Set fileCheckpoints = true$/, config: { fileCheckpoints: true } }],
+    [
+      "/config set fileCheckpoints false",
+      { feedback: /^Set fileCheckpoints = false$/, config: { fileCheckpoints: false } },
+    ],
+    [
+      "/config set fileCheckpoints off",
+      { feedback: /^Set fileCheckpoints = false$/, config: { fileCheckpoints: false } },
+      { mode: "none" },
+    ],
+    ["/config set fileCheckpoints maybe", { banner: /fileCheckpoints expects true\|false\|on\|off/ }],
     ["/config get orchestrator.enabled", { feedback: /^orchestrator\.enabled = false$/ }],
     ["/config get subagents.maxParallel", { feedback: /^subagents\.maxParallel = 4$/ }],
     ["/config get orchestrator.builder.model", { feedback: /= seed-builder$/ }],
@@ -1182,6 +1199,7 @@ describe("slash argument and subcommand completion", () => {
     ["/config set subag", undefined, ["subagents.maxParallel"], false],
     ["/config set theme ", undefined, ["auto", "dark", "light"], false],
     ["/config set colorblind ", undefined, ["true", "false", "on", "off"], false],
+    ["/config set fileCheckpoints ", undefined, ["true", "false", "on", "off"], false],
     ["/config set orchestrator.enabled ", undefined, ["true", "false", "on", "off"], false],
     [
       "/config set orchestrator.planner.effort ",

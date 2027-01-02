@@ -40,6 +40,7 @@ import {
   type ListedSession,
 } from "./session-lifecycle.js";
 import { AgyTransport } from "./transport.js";
+import type { CheckpointService } from "../git/checkpoints.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { SessionDiagnostics } from "../store/session-invariants.js";
@@ -63,6 +64,7 @@ export interface AcpClientOptions extends SessionDiagnostics {
   onBridgeEvent?: (event: McpBridgeEvent) => void;
   now?: () => number;
   env?: NodeJS.ProcessEnv;
+  checkpointService?: CheckpointService;
 }
 
 export interface RestartOptions {
@@ -111,6 +113,7 @@ export class AcpClient {
   private lastRecoverySettledAt = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
   private readonly env: NodeJS.ProcessEnv | undefined;
+  private readonly checkpointService: CheckpointService | undefined;
 
   private readonly activeTurns = new Map<SessionId, ActiveTurnEntry>();
   private readonly rehydratingSessions = new Set<SessionId>();
@@ -132,6 +135,7 @@ export class AcpClient {
     this.appVersion = options.appVersion ?? "0.1.0";
     this.now = options.now ?? Date.now;
     this.env = options.env;
+    this.checkpointService = options.checkpointService;
     this.permissions = new PermissionBroker(options.store);
     this.orchestrator = new OrchestratorManager({
       store: this.store,
@@ -553,6 +557,7 @@ export class AcpClient {
       text,
       attachments,
       imagePromptsSupported: this.imagePromptsSupported,
+      ...(this.checkpointService ? { checkpointService: this.checkpointService } : {}),
     });
   }
 
@@ -578,17 +583,23 @@ export class AcpClient {
   async cancelTurn(sessionId: SessionId): Promise<void> {
     this.permissions.cancelSession(sessionId);
     const token = this.activeTurns.get(sessionId);
+    if (token) {
+      token.cancelled = true;
+      token.onCancel?.();
+    }
     if (token?.hidden) {
       // A keepalive never owns its Builders' work; cancel it once and leave them running.
       if (token.cancelSent) return;
       token.cancelSent = true;
       const conn = this.transport.connection;
-      if (conn && !conn.signal.aborted) await conn.agent.notify(methods.agent.session.cancel, { sessionId });
+      if (token.promptSent && conn && !conn.signal.aborted) {
+        await conn.agent.notify(methods.agent.session.cancel, { sessionId });
+      }
       return;
     }
     const cancelChildren = this.orchestrator.cancelChildrenOf(sessionId);
     const conn = this.transport.connection;
-    if (conn && !conn.signal.aborted) {
+    if ((!token || token.promptSent) && conn && !conn.signal.aborted) {
       await conn.agent.notify(methods.agent.session.cancel, { sessionId });
     }
     await cancelChildren;

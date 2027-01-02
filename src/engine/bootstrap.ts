@@ -20,6 +20,7 @@ import {
   type WorkspaceLookupOptions,
 } from "../acp/workspace.js";
 import { resolveCwdArg, type CliFlags } from "../cli-args.js";
+import { createCheckpointService, type CheckpointService } from "../git/checkpoints.js";
 import { parseAutoCompactOverride, type ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { createLocalConfigStore, resolveOrchestratorConfig, type LocalConfigStore } from "../store/local-config.js";
 import { createLocalHistoryStore, type LocalHistoryStore } from "../store/local-history.js";
@@ -101,6 +102,7 @@ export interface EngineBootstrapDeps {
   quotaManager?: QuotaManager;
   localConfigStore?: LocalConfigStore;
   statsStore?: LocalStatsStore;
+  checkpointService?: CheckpointService;
   diagnostics?: EngineBootstrapDiagnostics;
 }
 
@@ -122,6 +124,7 @@ export interface InteractiveEngine extends EngineTeardown {
   openSessionsStore: LocalOpenSessionsStore;
   localHistoryStore: LocalHistoryStore;
   statsStore: LocalStatsStore;
+  checkpointService: CheckpointService;
   debugLogger: DebugLogFile;
   firstLaunch: boolean;
   launchAutoCompact: ParsedAutoCompactOverride | null;
@@ -622,6 +625,13 @@ export async function bootstrapEngine(
     resources.store = store;
 
     const localConfigStore = deps.localConfigStore ?? createLocalConfigStore(path.join(stateDir, "config.json"));
+    const checkpointService =
+      deps.checkpointService ??
+      createCheckpointService({
+        isEnabled: () => localConfigStore.get().fileCheckpoints,
+        stateDir,
+        env: childEnv ?? env,
+      });
     if (deps.quotaManager) {
       resources.quotaManager = deps.quotaManager;
     }
@@ -660,6 +670,7 @@ export async function bootstrapEngine(
       isolated: flags.isolated,
       appVersion,
       orchestratorConfig: resolveOrchestratorConfig(config),
+      checkpointService,
       ...(childEnv ? { env: childEnv } : {}),
       ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
     });
@@ -747,6 +758,7 @@ export async function bootstrapEngine(
         openSessionsStore,
         localHistoryStore,
         statsStore,
+        checkpointService,
         debugLogger,
         firstLaunch,
         launchAutoCompact,

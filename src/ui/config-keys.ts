@@ -10,12 +10,13 @@ export type OrchestratorConfigKey =
   | "orchestrator.builderIdleTtlSeconds"
   | "orchestrator.plannerCacheKeepalive.enabled";
 
-export type ConfigKey = "theme" | "colorblind" | "sharedCheckoutWarning" | OrchestratorConfigKey;
+export type ConfigKey = "theme" | "colorblind" | "sharedCheckoutWarning" | "fileCheckpoints" | OrchestratorConfigKey;
 
 export const CONFIG_KEY_ALIASES: Readonly<Record<string, ConfigKey>> = {
   theme: "theme",
   colorblind: "colorblind",
   sharedCheckoutWarning: "sharedCheckoutWarning",
+  fileCheckpoints: "fileCheckpoints",
   "orchestrator.enabled": "orchestrator.enabled",
   "orchestrator.maxParallel": "orchestrator.maxParallel",
   "subagents.maxParallel": "orchestrator.maxParallel",
@@ -36,6 +37,7 @@ export const CONFIG_KEY_OPTIONS: readonly ConfigOption[] = [
   { value: "theme", description: "UI theme (auto | dark | light)" },
   { value: "colorblind", description: "Colorblind-safe palette (true | false)" },
   { value: "sharedCheckoutWarning", description: "Warn when sessions share a Git checkout (true | false)" },
+  { value: "fileCheckpoints", description: "Capture local file checkpoints before turns for /restore (true | false)" },
   { value: "orchestrator.enabled", description: "Enable custom orchestrator (true | false)" },
   { value: "orchestrator.maxParallel", description: "Max parallel orchestrator builders (integer >= 1)" },
   { value: "subagents.maxParallel", description: "Alias for orchestrator.maxParallel (integer >= 1)" },
@@ -88,6 +90,7 @@ export function getConfigValueCompletions(rawKey: string): readonly ConfigOption
       return THEME_OPTIONS;
     case "colorblind":
     case "sharedCheckoutWarning":
+    case "fileCheckpoints":
     case "orchestrator.enabled":
     case "orchestrator.plannerCacheKeepalive.enabled":
       return BOOLEAN_OPTIONS;

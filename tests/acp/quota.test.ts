@@ -72,6 +72,7 @@ const cfg = (quotaEnabled: boolean): LocalConfig => ({
   colorblind: false,
   showHints: true,
   sharedCheckoutWarning: true,
+  fileCheckpoints: false,
   fileIcons: "unicode",
   chatDetail: "detailed",
   defaultMode: "auto",

@@ -1,4 +1,12 @@
 import { prepareDiffAction, stageFile, unstageFile, discardFile } from "../../src/git/diff-actions.js";
+import {
+  createCheckpointService,
+  hashWorkspaceRoot,
+  isSafeRelativeCheckpointPath,
+  sanitizePromptSnippet,
+  scrubGitEnv,
+} from "../../src/git/checkpoints.js";
+import { sid } from "../helpers/ids.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -2799,5 +2807,312 @@ describe("probe workspace and permission target checks", () => {
       ok: false,
       reason: "ambiguous_path",
     });
+  });
+});
+
+describe("file checkpoints shadow-Git store", () => {
+  function initRepo(dir: string, env: NodeJS.ProcessEnv): void {
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, env });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, env });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, env });
+  }
+
+  function commitAll(dir: string, env: NodeJS.ProcessEnv, message = "init"): void {
+    execFileSync("git", ["add", "-A"], { cwd: dir, env });
+    execFileSync("git", ["commit", "-m", message], { cwd: dir, env });
+  }
+
+  it("is a complete no-op when disabled and creates no checkpoint directory", async () => {
+    const repo = makeTempDir("sgy-cp-off-repo-");
+    const stateDir = makeTempDir("sgy-cp-off-state-");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+    writeFile(repo, "a.txt", "hello\n");
+    commitAll(repo, env);
+
+    const svc = createCheckpointService({ isEnabled: () => false, stateDir, env });
+    const outcome = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-1",
+      cwd: repo,
+      promptText: "edit a",
+    });
+    expect(outcome).toEqual({ kind: "disabled" });
+    expect(fs.existsSync(path.join(stateDir, "checkpoints"))).toBe(false);
+    expect(await svc.listCheckpoints(repo)).toEqual([]);
+  });
+
+  it("captures exact bytes and modes, persists across restart, keeps user Git untouched, and never runs filters or hooks", async () => {
+    const repo = makeTempDir("sgy-cp-main-");
+    const stateDir = makeTempDir("sgy-cp-state-");
+    const markerFile = path.join(makeTempDir("sgy-cp-marker-"), "ran.txt");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+
+    writeFile(repo, ".gitignore", "ignored.log\nsecret/\n");
+    writeFile(repo, ".gitattributes", "*.txt filter=trap text=auto eol=lf\n");
+    writeFile(repo, "crlf.txt", "line1\r\nline2\r\n");
+    writeFile(repo, "script.sh", "#!/bin/sh\necho ok\n");
+    if (isPosix) fs.chmodSync(path.join(repo, "script.sh"), 0o755);
+    fs.writeFileSync(path.join(repo, "bin.dat"), Buffer.from([0, 1, 2, 255, 13, 10]));
+    commitAll(repo, env);
+
+    execFileSync(
+      "git",
+      ["config", "filter.trap.clean", `node -e "require('fs').writeFileSync(${JSON.stringify(markerFile)}, 'clean')"`],
+      {
+        cwd: repo,
+        env,
+      },
+    );
+    execFileSync(
+      "git",
+      [
+        "config",
+        "filter.trap.smudge",
+        `node -e "require('fs').writeFileSync(${JSON.stringify(markerFile)}, 'smudge')"`,
+      ],
+      {
+        cwd: repo,
+        env,
+      },
+    );
+
+    // Uncommitted edits, untracked file, ignored file, nested repo, managed worktree, symlink
+    writeFile(repo, "crlf.txt", "edited\r\nwith crlf\r\n");
+    writeFile(repo, "untracked.txt", "new local note\n");
+    writeFile(repo, "ignored.log", "ignore me\n");
+    writeFile(repo, "secret/key.txt", "hidden\n");
+    writeFile(repo, ".sgy/worktrees/wt1/file.txt", "managed worktree\n");
+
+    const nestedRepo = path.join(repo, "nested-repo");
+    fs.mkdirSync(nestedRepo, { recursive: true });
+    initRepo(nestedRepo, env);
+    writeFile(nestedRepo, "inside.txt", "nested\n");
+    commitAll(nestedRepo, env);
+
+    const outsideDir = makeTempDir("sgy-cp-outside-");
+    writeFile(outsideDir, "escape.txt", "outside\n");
+    if (isPosix) {
+      fs.symlinkSync(path.join(outsideDir, "escape.txt"), path.join(repo, "link.txt"));
+      fs.symlinkSync(outsideDir, path.join(repo, "link-dir"));
+    }
+
+    const indexPath = path.join(repo, ".git", "index");
+    const headBefore = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim();
+    const refsBefore = execFileSync("git", ["for-each-ref"], { cwd: repo, env, encoding: "utf8" });
+    const indexBytesBefore = fs.readFileSync(indexPath);
+    const reflogBefore = execFileSync("git", ["reflog"], { cwd: repo, env, encoding: "utf8" });
+
+    // Inject hostile inherited Git overrides to prove scrubbing works
+    const hostileEnv: NodeJS.ProcessEnv = {
+      ...env,
+      GIT_INDEX_FILE: path.join(outsideDir, "hostile-index"),
+      GIT_OBJECT_DIRECTORY: path.join(outsideDir, "hostile-objs"),
+      GIT_CONFIG_PARAMETERS: "'core.autocrlf=true'",
+    };
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env: hostileEnv });
+    const captured = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "turn-1",
+      cwd: repo,
+      promptText: "Fix \u001b[31mcrlf\u001b[0m\nand script",
+    });
+
+    expect(captured.kind).toBe("captured");
+    if (captured.kind !== "captured") return;
+
+    // User Git state and filter/hook trap completely untouched
+    expect(fs.existsSync(markerFile)).toBe(false);
+    expect(fs.readFileSync(indexPath).equals(indexBytesBefore)).toBe(true);
+    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim()).toBe(headBefore);
+    expect(execFileSync("git", ["for-each-ref"], { cwd: repo, env, encoding: "utf8" })).toBe(refsBefore);
+    expect(execFileSync("git", ["reflog"], { cwd: repo, env, encoding: "utf8" })).toBe(reflogBefore);
+
+    // Permissions on POSIX
+    const cpDir = path.join(stateDir, "checkpoints", captured.handle.workspaceHash);
+    if (isPosix) {
+      expect(fs.statSync(path.join(stateDir, "checkpoints")).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(cpDir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(path.join(cpDir, "index.json")).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(path.join(cpDir, "meta", `${captured.handle.checkpointId}.json`)).mode & 0o777).toBe(0o600);
+    }
+
+    // Restart with a fresh service instance
+    const svc2 = createCheckpointService({ isEnabled: () => true, stateDir, env });
+    const list = await svc2.listCheckpoints(repo);
+    expect(list).toHaveLength(1);
+    expect(list[0]!.promptSnippet).toBe("Fix crlf and script");
+
+    const record = await svc2.loadCheckpoint(captured.handle.workspaceHash, captured.handle.checkpointId);
+    expect(record).not.toBeNull();
+    expect(await svc2.verifyShadowSnapshot(record!)).toBe(true);
+
+    // Included files with exact raw bytes and modes
+    expect(record!.files["crlf.txt"]).toBeDefined();
+    expect(record!.files["untracked.txt"]).toBeDefined();
+    expect(record!.files["bin.dat"]).toBeDefined();
+    expect(record!.files["script.sh"]?.mode).toBe("100755");
+    expect((await svc2.readBlob(record!.workspaceHash, record!.files["crlf.txt"]!.oid)).toString("utf8")).toBe(
+      "edited\r\nwith crlf\r\n",
+    );
+    expect(await svc2.readBlob(record!.workspaceHash, record!.files["bin.dat"]!.oid)).toEqual(
+      Buffer.from([0, 1, 2, 255, 13, 10]),
+    );
+
+    // Exclusions
+    expect(record!.files["ignored.log"]).toBeUndefined();
+    expect(record!.files["secret/key.txt"]).toBeUndefined();
+    expect(record!.files[".sgy/worktrees/wt1/file.txt"]).toBeUndefined();
+    expect(record!.files["nested-repo/inside.txt"]).toBeUndefined();
+    expect(record!.files["link.txt"]).toBeUndefined();
+    expect(record!.files["link-dir/escape.txt"]).toBeUndefined();
+
+    // Temp dir cleaned up
+    expect(fs.readdirSync(path.join(cpDir, "tmp"))).toEqual([]);
+  });
+
+  it("isolates linked worktrees, supports concurrent captures, and excludes stateDir inside workspace", async () => {
+    const repo = makeTempDir("sgy-cp-wt-main-");
+    const wtDir = path.join(makeTempDir("sgy-cp-wt-linked-"), "linked");
+    const stateDir = path.join(repo, ".local-state");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+    writeFile(repo, "shared.txt", "main-v1\n");
+    commitAll(repo, env);
+
+    execFileSync("git", ["worktree", "add", "-b", "feature", wtDir], { cwd: repo, env });
+    writeFile(wtDir, "shared.txt", "wt-v1\n");
+    writeFile(stateDir, "secret-state.json", '{"token":"x"}\n');
+
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });
+    const [capMain1, capMain2, capWt] = await Promise.all([
+      svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-1", cwd: repo, promptText: "main-1" }),
+      svc.captureBeforeTurn({ sessionId: sid("s-2"), turnId: "t-2", cwd: repo, promptText: "main-2" }),
+      svc.captureBeforeTurn({ sessionId: sid("s-3"), turnId: "t-3", cwd: wtDir, promptText: "wt-1" }),
+    ]);
+
+    expect(capMain1.kind).toBe("captured");
+    expect(capMain2.kind).toBe("captured");
+    expect(capWt.kind).toBe("captured");
+    if (capMain1.kind !== "captured" || capMain2.kind !== "captured" || capWt.kind !== "captured") return;
+
+    expect(capMain1.handle.workspaceHash).toBe(capMain2.handle.workspaceHash);
+    expect(capMain1.handle.workspaceHash).not.toBe(capWt.handle.workspaceHash);
+
+    const mainList = await svc.listCheckpoints(repo);
+    const wtList = await svc.listCheckpoints(wtDir);
+    expect(mainList).toHaveLength(2);
+    expect(wtList).toHaveLength(1);
+
+    const mainRec = await svc.loadCheckpoint(capMain1.handle.workspaceHash, capMain1.handle.checkpointId);
+    expect(mainRec!.files[".local-state/secret-state.json"]).toBeUndefined();
+    expect((await svc.readBlob(mainRec!.workspaceHash, mainRec!.files["shared.txt"]!.oid)).toString("utf8")).toBe(
+      "main-v1\n",
+    );
+
+    const wtRec = await svc.loadCheckpoint(capWt.handle.workspaceHash, capWt.handle.checkpointId);
+    expect((await svc.readBlob(wtRec!.workspaceHash, wtRec!.files["shared.txt"]!.oid)).toString("utf8")).toBe(
+      "wt-v1\n",
+    );
+
+    expect(fs.readdirSync(path.join(stateDir, "checkpoints", capMain1.handle.workspaceHash, "tmp"))).toEqual([]);
+  });
+
+  it("prunes LRU snapshots while preserving in-use pinned previews and cleans up on limits, abort, and non-Git folders", async () => {
+    const repo = makeTempDir("sgy-cp-lru-repo-");
+    const nonGit = makeTempDir("sgy-cp-nongit-");
+    const stateDir = makeTempDir("sgy-cp-lru-state-");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+    writeFile(repo, "f.txt", "v1\n");
+    commitAll(repo, env);
+
+    let tick = 1_000;
+    const svc = createCheckpointService({
+      isEnabled: () => true,
+      stateDir,
+      env,
+      now: () => (tick += 100),
+      limits: { maxCheckpoints: 2, maxFileBytes: 1024, maxTotalBytes: 4096, maxFiles: 10 },
+    });
+
+    expect(
+      await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-0", cwd: nonGit, promptText: "non-git" }),
+    ).toEqual({ kind: "not-a-repo" });
+
+    const c1 = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-1", cwd: repo, promptText: "first" });
+    expect(c1.kind).toBe("captured");
+    if (c1.kind !== "captured") return;
+
+    // Pin c1 so LRU pruning cannot evict it while previewed
+    const unpin1 = svc.pinCheckpoint(c1.handle.workspaceHash, c1.handle.checkpointId);
+
+    writeFile(repo, "f.txt", "v2\n");
+    const c2 = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-2", cwd: repo, promptText: "second" });
+    expect(c2.kind).toBe("captured");
+    if (c2.kind !== "captured") return;
+
+    writeFile(repo, "f.txt", "v3\n");
+    const c3 = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-3", cwd: repo, promptText: "third" });
+    expect(c3.kind).toBe("captured");
+    if (c3.kind !== "captured") return;
+
+    // c2 (unpinned LRU) should be evicted; c1 (pinned) and c3 (newest) survive
+    const afterPinPrune = await svc.listCheckpoints(repo);
+    expect(afterPinPrune.map((item) => item.id).sort()).toEqual(
+      [c1.handle.checkpointId, c3.handle.checkpointId].sort(),
+    );
+    const c1Rec = await svc.loadCheckpoint(c1.handle.workspaceHash, c1.handle.checkpointId);
+    expect(c1Rec).not.toBeNull();
+    expect(await svc.verifyShadowSnapshot(c1Rec!)).toBe(true);
+
+    // Unpin c1 and add c4 -> now oldest unpinned (c3, since c1 was just accessed via loadCheckpoint!) is evicted
+    unpin1();
+    writeFile(repo, "f.txt", "v4\n");
+    const c4 = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-4", cwd: repo, promptText: "fourth" });
+    expect(c4.kind).toBe("captured");
+    const afterUnpin = await svc.listCheckpoints(repo);
+    expect(afterUnpin).toHaveLength(2);
+    expect(afterUnpin.some((item) => item.id === c1.handle.checkpointId)).toBe(true);
+
+    // Exceed maxFileBytes -> fails cleanly with no leftover temp files
+    writeFile(repo, "huge.bin", "x".repeat(2048));
+    const tooLarge = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-5",
+      cwd: repo,
+      promptText: "too big",
+    });
+    expect(tooLarge).toMatchObject({ kind: "failed", warning: expect.stringMatching(/limit/i) });
+    fs.unlinkSync(path.join(repo, "huge.bin"));
+
+    // Aborted capture fails cleanly
+    const abort = new AbortController();
+    abort.abort();
+    const aborted = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-6",
+      cwd: repo,
+      promptText: "aborted",
+      signal: abort.signal,
+    });
+    expect(aborted.kind).toBe("failed");
+
+    const cpDir = path.join(stateDir, "checkpoints", c1.handle.workspaceHash);
+    expect(fs.readdirSync(path.join(cpDir, "tmp"))).toEqual([]);
+
+    // Helpers sanity
+    expect(isSafeRelativeCheckpointPath("../escape")).toBe(false);
+    expect(isSafeRelativeCheckpointPath(".git/config")).toBe(false);
+    expect(isSafeRelativeCheckpointPath(".sgy/worktrees/a/b.ts")).toBe(false);
+    expect(isSafeRelativeCheckpointPath("src/ok.ts")).toBe(true);
+    expect(sanitizePromptSnippet("  ")).toBe("(empty prompt)");
+    expect(scrubGitEnv({ GIT_DIR: "/bad", PATH: "/usr/bin" })).toMatchObject({
+      PATH: "/usr/bin",
+      GIT_CONFIG_NOSYSTEM: "1",
+    });
+    expect(scrubGitEnv({ GIT_DIR: "/bad" }).GIT_DIR).toBeUndefined();
+    expect(hashWorkspaceRoot("/a/b")).toHaveLength(32);
   });
 });

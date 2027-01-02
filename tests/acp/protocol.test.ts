@@ -23,6 +23,11 @@ import {
 import { scoreRun, STEP5_CASE_IDS } from "../../scripts/lib/delegation-score.js";
 import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
 import { asPlannerSessionId, requireTaskId } from "../../src/domain/ids.js";
+import {
+  createCheckpointService,
+  type CheckpointCaptureOutcome,
+  type CheckpointService,
+} from "../../src/git/checkpoints.js";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -14271,5 +14276,189 @@ describe("delegation scoring and readiness", () => {
     expect(server.invariantErrors).toEqual([]);
     expect(readiness.exitCode).toBe(1);
     expect(readiness.score?.ready).toBe(false);
+  });
+});
+
+describe("AcpClient pre-turn file checkpoints", () => {
+  const dirs: string[] = [];
+  const mkTmp = (prefix: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  function makeRepo(): string {
+    const dir = mkTmp("sgy-acp-cp-repo-");
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull };
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, env });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, env });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, env });
+    fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["add", "-A"], { cwd: dir, env });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: dir, env });
+    return dir;
+  }
+
+  it("captures before session/prompt, skips internalKeepalive, honors mid-session toggle, and warns non-blockingly on non-Git or failure", async () => {
+    const repo = makeRepo();
+    const nonGit = mkTmp("sgy-acp-cp-nongit-");
+    const stateDir = mkTmp("sgy-acp-cp-state-");
+    let enabled = false;
+    const realSvc = createCheckpointService({ isEnabled: () => enabled, stateDir });
+    const events: string[] = [];
+    const wrappedSvc: CheckpointService = {
+      ...realSvc,
+      captureBeforeTurn: async (params) => {
+        events.push(`capture:${params.sessionId}:${params.promptText}`);
+        return realSvc.captureBeforeTurn(params);
+      },
+    };
+
+    const { server, client, store } = await createConnectedClient(
+      {
+        onSessionPrompt(msg, child) {
+          const text = (msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "";
+          events.push(`prompt:${String(msg.params?.sessionId)}:${text}`);
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { checkpointService: wrappedSvc },
+    );
+    await client.start();
+    try {
+      const sRepo = await client.createSession(absPath(repo));
+      const sNonGit = await client.createSession(absPath(nonGit));
+
+      // Disabled: zero capture, zero directory creation, prompt sent verbatim
+      await client.sendPrompt(sRepo, "disabled turn");
+      expect(fs.existsSync(path.join(stateDir, "checkpoints"))).toBe(false);
+      expect(server.prompts.at(-1)).toEqual({
+        sessionId: sRepo,
+        prompt: [{ type: "text", text: "disabled turn" }],
+      });
+
+      // Toggle on mid-session: capture runs BEFORE session/prompt
+      enabled = true;
+      await client.sendPrompt(sRepo, "captured turn");
+      expect(events.slice(-2)).toEqual([`capture:${sRepo}:captured turn`, `prompt:${sRepo}:captured turn`]);
+      expect(await realSvc.listCheckpoints(repo)).toHaveLength(1);
+      expect(server.prompts.at(-1)).toEqual({
+        sessionId: sRepo,
+        prompt: [{ type: "text", text: "captured turn" }],
+      });
+
+      // Keepalive skips capture completely
+      const countBeforeKeepalive = events.length;
+      await client.sendPrompt(sRepo, "ping", { internalKeepalive: true });
+      expect(events.slice(countBeforeKeepalive)).toEqual([`prompt:${sRepo}:ping`]);
+      expect(await realSvc.listCheckpoints(repo)).toHaveLength(1);
+
+      // Non-Git folder warns locally and still sends prompt once
+      await client.sendPrompt(sNonGit, "in plain folder");
+      expect(
+        store.getSession(sNonGit)?.entries.some((e) => e.role === "system" && /not a Git repository/i.test(e.text)),
+      ).toBe(true);
+      expect(server.prompts.at(-1)).toEqual({
+        sessionId: sNonGit,
+        prompt: [{ type: "text", text: "in plain folder" }],
+      });
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("handles held capture with cancel, close, disconnect, capture failure, parallel turns, and retry", async () => {
+    const repo = makeRepo();
+    const stateDir = mkTmp("sgy-acp-cp-held-state-");
+    const realSvc = createCheckpointService({ isEnabled: () => true, stateDir });
+
+    const heldQueue: Array<{
+      resolve: (outcome: CheckpointCaptureOutcome) => void;
+      signal?: AbortSignal;
+      sessionId: string;
+    }> = [];
+    let mode: "hold" | "throw" | "real" = "hold";
+
+    const controlledSvc: CheckpointService = {
+      ...realSvc,
+      captureBeforeTurn: (params) => {
+        if (mode === "throw") return Promise.reject(new Error("shadow disk full"));
+        if (mode === "real") return realSvc.captureBeforeTurn(params);
+        return new Promise<CheckpointCaptureOutcome>((resolve) => {
+          heldQueue.push({ resolve, signal: params.signal, sessionId: params.sessionId });
+        });
+      },
+    };
+
+    const heldResponses = new Map<string, () => void>();
+    const { server, client, store } = await createConnectedClient(
+      {
+        onSessionPrompt(msg, child) {
+          const sidVal = String(msg.params?.sessionId);
+          if (sidVal === "parallel-hold") {
+            heldResponses.set(sidVal, () => child.respond(msg.id!, { stopReason: "end_turn" }));
+            return;
+          }
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { checkpointService: controlledSvc },
+    );
+    await client.start();
+    try {
+      const s1 = await client.createSession(absPath(repo));
+      const s2 = await client.createSession(absPath(repo));
+
+      // 1. Cancel during held capture -> aborts capture, never sends session/prompt, retry succeeds
+      const pCancel = client.sendPrompt(s1, "cancel me");
+      await vi.waitFor(() => expect(heldQueue).toHaveLength(1));
+      await client.cancelTurn(s1);
+      await pCancel;
+      expect(heldQueue[0]!.signal?.aborted).toBe(true);
+      expect(server.prompts).toHaveLength(0);
+      expect(store.getSession(s1)?.status).toBe("interrupted");
+      heldQueue.shift()!.resolve({ kind: "failed", warning: "late" });
+
+      // Retry after cancel with capture throwing -> warns locally and sends once
+      mode = "throw";
+      await client.sendPrompt(s1, "retry after cancel");
+      expect(server.prompts).toHaveLength(1);
+      expect(server.prompts[0]).toEqual({ sessionId: s1, prompt: [{ type: "text", text: "retry after cancel" }] });
+      expect(store.getSession(s1)?.entries.some((e) => e.role === "system" && /shadow disk full/.test(e.text))).toBe(
+        true,
+      );
+
+      // 2. Parallel turns: held capture on s1 does not block s2
+      mode = "hold";
+      const p1 = client.sendPrompt(s1, "s1 held");
+      await vi.waitFor(() => expect(heldQueue).toHaveLength(1));
+      mode = "real";
+      await client.sendPrompt(s2, "s2 parallel");
+      expect(server.prompts.at(-1)?.sessionId).toBe(s2);
+
+      // Close s1 while capture is still held -> never sends s1 prompt
+      const closeP = client.closeSession(s1);
+      await p1;
+      await closeP;
+      expect(server.prompts.filter((p) => p.sessionId === s1)).toHaveLength(1);
+      heldQueue.shift()!.resolve({ kind: "failed", warning: "late-close" });
+
+      // 3. Disconnect / crash while capture is held -> never sends prompt
+      mode = "hold";
+      const pCrash = client.sendPrompt(s2, "s2 before crash");
+      await vi.waitFor(() => expect(heldQueue).toHaveLength(1));
+      server.children.at(-1)!.crash(1);
+      await pCrash;
+      expect(server.prompts.filter((p) => p.prompt[0]?.text === "s2 before crash")).toHaveLength(0);
+      heldQueue.shift()!.resolve({ kind: "failed", warning: "late-crash" });
+    } finally {
+      for (const finish of heldResponses.values()) finish();
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
   });
 });

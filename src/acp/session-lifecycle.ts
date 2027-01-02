@@ -15,6 +15,7 @@ import {
   type AbsolutePath,
   type SessionId,
 } from "../domain/ids.js";
+import type { CheckpointCaptureHandle, CheckpointService } from "../git/checkpoints.js";
 import { createSessionState, normalizeStopReason, type SessionStore } from "../store/session-store.js";
 import type { PromptAttachments, SessionState, SessionStatus } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
@@ -50,6 +51,9 @@ export interface ActiveTurnEntry {
   finishOnClose: () => void;
   hidden?: boolean;
   cancelSent?: boolean;
+  cancelled?: boolean;
+  promptSent?: boolean;
+  onCancel?: () => void;
   preempted?: boolean;
   released?: Promise<void>;
 }
@@ -316,6 +320,7 @@ export async function sendPromptLifecycle(args: {
   text: string;
   attachments: PromptAttachments;
   imagePromptsSupported: boolean;
+  checkpointService?: CheckpointService;
 }): Promise<void> {
   const {
     conn,
@@ -327,21 +332,34 @@ export async function sendPromptLifecycle(args: {
     text,
     attachments,
     imagePromptsSupported,
+    checkpointService,
   } = args;
   const images = attachments.images ?? [];
   if (images.length > 0 && !imagePromptsSupported) {
     throw new Error(IMAGES_UNSUPPORTED_MESSAGE);
   }
 
+  const captureAbort = new AbortController();
   let resolveClosed!: () => void;
   const closedByCloseSession = new Promise<void>((resolve) => {
     resolveClosed = resolve;
+  });
+  let resolveCancelled!: () => void;
+  const cancelledBeforeSend = new Promise<void>((resolve) => {
+    resolveCancelled = resolve;
   });
 
   let markReleased!: () => void;
   const turnToken: ActiveTurnEntry = {
     closed: false,
-    finishOnClose: resolveClosed,
+    finishOnClose: () => {
+      captureAbort.abort();
+      resolveClosed();
+    },
+    onCancel: () => {
+      captureAbort.abort();
+      resolveCancelled();
+    },
     released: new Promise<void>((resolve) => {
       markReleased = resolve;
     }),
@@ -353,6 +371,11 @@ export async function sendPromptLifecycle(args: {
     attachments.displayText ?? text,
     attachments.internalKeepalive ? { hidden: true } : undefined,
   );
+
+  const sessionSnapshot = store.getSession(sessionId);
+  const sessionCwd = sessionSnapshot?.cwd;
+  const turnId = sessionSnapshot?.activeTurn?.id ?? "";
+  let captureHandle: CheckpointCaptureHandle | null = null;
 
   const pingEnded = () => turnToken.hidden && !store.getSession(sessionId)?.activeTurn?.hidden;
   const textBlocks: ContentBlock[] = text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];
@@ -366,11 +389,6 @@ export async function sendPromptLifecycle(args: {
   const prompt: ContentBlock[] = attachments.imagesFirst
     ? [...imageBlocks, ...textBlocks]
     : [...textBlocks, ...imageBlocks];
-  const mappedPrompt = conn.agent
-    .request<PromptResponse>(methods.agent.session.prompt, { sessionId, prompt })
-    .then((response) => ({ kind: "response" as const, response }));
-  // Prevent an unhandled rejection if closeSession wins the race and the transport later closes.
-  mappedPrompt.catch(() => {});
 
   const releaseActiveTurn = (): void => {
     if (activeTurns.get(sessionId) === turnToken) {
@@ -379,7 +397,94 @@ export async function sendPromptLifecycle(args: {
     markReleased();
   };
 
+  const isStale = (): boolean => turnToken.closed || !isConnectionCurrent() || activeTurns.get(sessionId) !== turnToken;
+
+  const recordEvidence = async (stopReason?: string): Promise<void> => {
+    if (!captureHandle || !checkpointService || !sessionCwd) return;
+    const toolCalls = store.getSession(sessionId)?.activeTurn?.toolCalls ?? [];
+    const evidencePromise = checkpointService
+      .recordPostTurnEvidence({
+        handle: captureHandle,
+        cwd: sessionCwd,
+        toolCalls,
+        ...(stopReason ? { stopReason } : {}),
+      })
+      .catch(() => {});
+    await Promise.race([evidencePromise, closedByCloseSession]);
+  };
+
   try {
+    if (!attachments.internalKeepalive && checkpointService && sessionCwd) {
+      const waitPromise = checkpointService.waitForRestoreOnCheckout(sessionCwd).catch(() => {});
+      const waitResult = await Promise.race([
+        waitPromise.then(() => "ready" as const),
+        closedByCloseSession.then(() => "closed" as const),
+        cancelledBeforeSend.then(() => "cancelled" as const),
+      ]);
+      if (waitResult === "closed" || isStale()) {
+        return;
+      }
+      if (waitResult === "cancelled" || turnToken.cancelled) {
+        cancelPermissions(sessionId);
+        releaseActiveTurn();
+        store.completeTurn(sessionId, "cancelled");
+        return;
+      }
+
+      if (checkpointService.isEnabled()) {
+        const capturePromise = checkpointService
+          .captureBeforeTurn({
+            sessionId,
+            turnId,
+            cwd: sessionCwd,
+            promptText: attachments.displayText ?? text,
+            signal: captureAbort.signal,
+          })
+          .catch((error: unknown) => ({
+            kind: "failed" as const,
+            warning: `File checkpoint skipped: ${errorMessage(error)}`,
+          }));
+        const captureRace = await Promise.race([
+          capturePromise.then((outcome) => ({ kind: "outcome" as const, outcome })),
+          closedByCloseSession.then(() => ({ kind: "closed" as const })),
+          cancelledBeforeSend.then(() => ({ kind: "cancelled" as const })),
+        ]);
+        if (captureRace.kind === "closed" || isStale()) {
+          return;
+        }
+        if (captureRace.kind === "cancelled" || turnToken.cancelled) {
+          cancelPermissions(sessionId);
+          releaseActiveTurn();
+          store.completeTurn(sessionId, "cancelled");
+          return;
+        }
+        if (captureRace.outcome.kind === "captured") {
+          captureHandle = captureRace.outcome.handle;
+        } else if (captureRace.outcome.kind === "not-a-repo") {
+          store.appendSystemMessage(sessionId, "File checkpoint skipped: folder is not a Git repository.");
+        } else if (captureRace.outcome.kind === "failed") {
+          store.appendSystemMessage(sessionId, captureRace.outcome.warning);
+        }
+      }
+    }
+
+    if (isStale()) {
+      return;
+    }
+    if (turnToken.cancelled) {
+      cancelPermissions(sessionId);
+      releaseActiveTurn();
+      store.completeTurn(sessionId, "cancelled");
+      return;
+    }
+
+    turnToken.promptSent = true;
+    const mappedPrompt = conn.agent
+      .request<PromptResponse>(methods.agent.session.prompt, { sessionId, prompt })
+      .then((response) => ({ kind: "response" as const, response }));
+    // Prevent an unhandled rejection if closeSession wins the race and the transport later closes.
+    mappedPrompt.catch(() => {});
+
     const result = await Promise.race([mappedPrompt, closedByCloseSession.then(() => ({ kind: "closed" as const }))]);
 
     if (result.kind === "closed" || turnToken.closed || !isConnectionCurrent()) {
@@ -392,6 +497,10 @@ export async function sendPromptLifecycle(args: {
     if (normalizedReason === "cancelled" || normalizedReason === "error") {
       cancelPermissions(sessionId);
     }
+    await recordEvidence(stopReason);
+    if (turnToken.closed || !isConnectionCurrent()) {
+      return;
+    }
     // Clear activeTurns before completeTurn synchronously notifies store listeners (e.g. prompt queue).
     releaseActiveTurn();
     store.completeTurn(sessionId, stopReason, normalizeTurnUsage(responseRecord?.usage));
@@ -402,6 +511,10 @@ export async function sendPromptLifecycle(args: {
     if (pingEnded()) throw error;
     if (isRequestCancelledError(error)) {
       cancelPermissions(sessionId);
+      await recordEvidence("cancelled");
+      if (turnToken.closed || !isConnectionCurrent()) {
+        return;
+      }
       releaseActiveTurn();
       store.completeTurn(sessionId, "cancelled");
       return;
@@ -413,6 +526,10 @@ export async function sendPromptLifecycle(args: {
       throw error;
     }
     cancelPermissions(sessionId);
+    await recordEvidence("error");
+    if (turnToken.closed || !isConnectionCurrent()) {
+      return;
+    }
     releaseActiveTurn();
     store.setSessionError(sessionId, errorMessage(error));
     throw error;
