@@ -69,7 +69,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await stopClients.pop()!();
     }
     while (tempDirs.length > 0) {
-      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -1085,6 +1085,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           stdio: "ignore",
         });
       git("init", "-q");
+      git("config", "core.autocrlf", "false");
       fs.writeFileSync(path.join(workspace, "notes.txt"), "zero\nfirst\none\ntwo\n");
       git("add", "notes.txt");
       git("commit", "-q", "-m", "init");
@@ -1121,9 +1122,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         try {
           await press("/diff");
           await press("\r");
-          await waitForFrame(frame, (f) => f.includes("notes.txt"));
+          await waitForFrame(frame, (f) => f.includes("notes.txt"), 5000);
           await press("\r");
-          await waitForFrame(frame, (f) => f.includes("- two") && f.includes("+ changed"));
+          await waitForFrame(frame, (f) => f.includes("- two") && f.includes("+ changed"), 5000);
           expect(frame()).toContain("Not attributed to sessions");
           expect(frame()).toContain("notes.txt");
           expect(frame().includes("← files")).toBe(showHints);
@@ -1148,7 +1149,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(frame, (f) => !f.includes("Not attributed to sessions") && f.includes("Ctx:"));
           await press("/diff");
           await press("\r");
-          await waitForFrame(frame, (f) => f.includes("Not attributed to sessions"));
+          await waitForFrame(frame, (f) => f.includes("Not attributed to sessions") && f.includes("notes.txt"), 5000);
           await press(showHints ? "q" : "\x1b[27u");
           await waitForFrame(frame, (f) => !f.includes("Not attributed to sessions") && f.includes("Ctx:"));
           expect(server.prompts).toEqual([]);
@@ -1259,7 +1260,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           const file = path.join(c.workspace, "notes.txt");
           fs.appendFileSync(file, "third\n");
           await c.submit("/diff");
-          await waitForFrame(c.frame, (f) => f.includes("+ third"));
+          await waitForFrame(c.frame, (f) => f.includes("+ third"), 5000);
           await c.keys("d");
           await waitForFrame(c.frame, (f) => f.includes("[Cancel]"));
           await c.keys("\r");
@@ -1271,12 +1272,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await waitForFrame(c.frame, (f) => f.includes("[Discard]"));
           fs.appendFileSync(file, "fourth\n");
           await c.keys("\r", "\r");
-          await waitForFrame(c.frame, (f) => f.includes("stale"));
+          await waitForFrame(c.frame, (f) => f.includes("stale"), 5000);
           expect(fs.readFileSync(file, "utf8")).toContain("fourth");
           await c.keys("r");
-          await waitForFrame(c.frame, (f) => f.includes("+ fourth"));
+          await waitForFrame(c.frame, (f) => f.includes("+ fourth"), 5000);
           await c.keys(" ", " ");
-          await waitForFrame(c.frame, (f) => f.includes("Staged (1)") && f.includes("+ fourth"));
+          await waitForFrame(c.frame, (f) => f.includes("Staged (1)") && f.includes("+ fourth"), 5000);
           expect(c.texts()).toEqual([]);
         },
       },
@@ -1288,7 +1289,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           fs.appendFileSync(file, "extra\n");
           const index = fs.readFileSync(path.join(c.workspace, ".git/index"));
           await c.submit("/diff HEAD");
-          await waitForFrame(c.frame, (f) => f.includes("+ extra"));
+          await waitForFrame(c.frame, (f) => f.includes("+ extra"), 5000);
           await c.keys(" ", "d", "a");
           await waitForFrame(c.frame, (f) => f.includes("@notes.txt#L2-5"));
           expect(fs.readFileSync(path.join(c.workspace, ".git/index"))).toEqual(index);

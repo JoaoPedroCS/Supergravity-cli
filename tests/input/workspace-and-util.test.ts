@@ -989,6 +989,7 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
   const repoWith = (files: Record<string, string> = {}): string => {
     const repo = real(makeTempDir("sgy-diff-"));
     git(repo, "init", "-q");
+    git(repo, "config", "core.autocrlf", "false");
     writeFile(repo, "a.txt", "1\n2\n3\n");
     writeFile(repo, "b.txt", "b\n");
     for (const [name, content] of Object.entries(files)) writeFile(repo, name, content);
@@ -1107,6 +1108,7 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
   it("stages and unstages on an unborn branch and respects an existing index lock", async () => {
     const repo = real(makeTempDir("sgy-diff-"));
     git(repo, "init", "-q");
+    git(repo, "config", "core.autocrlf", "false");
     writeFile(repo, "folder/nested/file", "hello");
     const target = async () => {
       const status = await readWorkingTreeStatus(repo);

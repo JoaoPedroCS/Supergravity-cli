@@ -183,12 +183,12 @@ export function DiffOverlay({
         return { refusal: errorMessage(error) };
       }
     };
-    void prepare()
-      .then(async (evidence) => {
-        if (!live || !current()) return;
-        const next = await (status?.kind === "repo" && status.baseId
-          ? readRefFileDiff(folder, file, status.baseId)
-          : reader.readDiff(folder, file));
+    const read = () =>
+      status?.kind === "repo" && status.baseId
+        ? readRefFileDiff(folder, file, status.baseId)
+        : reader.readDiff(folder, file);
+    void Promise.all([prepare(), read()])
+      .then(([evidence, next]) => {
         if (live && current()) setDiff({ file, diff: next, ...evidence });
       })
       .catch((error: unknown) => {
