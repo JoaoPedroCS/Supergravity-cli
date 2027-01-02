@@ -134,7 +134,7 @@ export function isSafeRelativeCheckpointPath(relPath: string): boolean {
 
 function realOrResolved(p: string): string {
   try {
-    return fs.realpathSync(p);
+    return fs.realpathSync.native(p);
   } catch {
     return path.resolve(p);
   }
@@ -577,9 +577,12 @@ export function readWorkspaceIndex(indexPath: string, hash: string): CheckpointS
   return entries;
 }
 
-function toPosixRelative(worktreeRoot: string, rawPath: string, fallbackCwd: string): string | null {
+function toPosixRelative(worktreeRoot: string, rawPath: string, cwd: string, canonicalCwd: string): string | null {
   if (rawPath.split(path.sep).includes("..")) return null;
-  const abs = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(fallbackCwd, rawPath);
+  let abs = path.resolve(canonicalCwd, rawPath);
+  if (path.isAbsolute(rawPath) && !isInsideDir(abs, worktreeRoot) && isInsideDir(abs, cwd)) {
+    abs = path.resolve(canonicalCwd, path.relative(cwd, abs));
+  }
   const rel = path.relative(worktreeRoot, abs);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
   const posixRel = rel.split(path.sep).join("/");
@@ -605,7 +608,7 @@ export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, to
         toolPathTruncated = true;
         continue;
       }
-      const rel = toPosixRelative(worktreeRoot, diff.path, canonicalCwd);
+      const rel = toPosixRelative(worktreeRoot, diff.path, cwd, canonicalCwd);
       if (rel) {
         diffPaths.add(rel);
         described.add(rel);
@@ -634,7 +637,7 @@ export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, to
       }
     }
     for (const p of tc.diffPaths ?? []) {
-      const rel = toPosixRelative(worktreeRoot, p, canonicalCwd);
+      const rel = toPosixRelative(worktreeRoot, p, cwd, canonicalCwd);
       if (rel) {
         namedPaths.add(rel);
         if (!described.has(rel)) invalid.add(rel);

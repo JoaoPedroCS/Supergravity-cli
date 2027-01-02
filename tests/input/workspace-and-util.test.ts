@@ -3136,7 +3136,7 @@ describe("file checkpoints shadow-Git store", () => {
     });
     try {
       expect((await capture(service, controller.signal)).kind).not.toBe("captured");
-      const root = path.join(options.stateDir, "checkpoints", hashWorkspaceRoot(fs.realpathSync(cwd)));
+      const root = path.join(options.stateDir, "checkpoints", hashWorkspaceRoot(fs.realpathSync.native(cwd)));
       expect(fs.readdirSync(path.join(root, "meta"))).toEqual([]);
       expect(
         execFileSync("git", ["for-each-ref"], {

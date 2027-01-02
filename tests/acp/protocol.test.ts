@@ -14302,6 +14302,44 @@ describe("AcpClient pre-turn file checkpoints", () => {
     return dir;
   }
 
+  it.runIf(isPosix)("attributes tool paths through a workspace alias without following checkout symlinks", async () => {
+    const repo = makeRepo();
+    const alias = path.join(mkTmp("sgy-cp-alias-"), "parent");
+    fs.symlinkSync(path.dirname(repo), alias);
+    const cwd = path.join(alias, path.basename(repo));
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-cp-state-") });
+    const cap = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-1", cwd, promptText: "create" });
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+
+    fs.symlinkSync(".", path.join(repo, "link"));
+    for (const name of ["absolute", "relative", "indirect"]) fs.writeFileSync(path.join(repo, name), "new");
+    await svc.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "edit",
+          name: "edit_file",
+          title: "Create",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [path.join(cwd, "absolute"), "relative", path.join(cwd, "link", "indirect")].map((path) => ({
+            path,
+            oldText: null,
+            newText: "new",
+          })),
+        },
+      ],
+    });
+    const record = await svc.loadCheckpoint(cap.handle.workspaceHash, cap.handle.checkpointId);
+    expect(record?.postTurn?.files.absolute?.source).toBe("tool_diff");
+    expect(record?.postTurn?.files.relative?.source).toBe("tool_diff");
+    expect(record?.postTurn?.files.indirect?.source).toBe("workspace_scan");
+  });
+
   it.each(["line\n", "line\r\n"])("matches raw tool CRLF bytes against %j before display cleanup", async (disk) => {
     const repo = makeRepo();
     const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-cp-crlf-") });
