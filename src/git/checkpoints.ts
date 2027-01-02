@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import { devNull } from "node:os";
 import path from "node:path";
 import { readCheckout } from "../acp/git-checkout.js";
 import type { SessionId } from "../domain/ids.js";
@@ -9,9 +8,11 @@ import { resolveStateDir } from "../store/state-dir.js";
 import type { ToolCallRecord } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
-  checkAncestorsClean,
   checkAncestorsStatus,
-  ensurePrivateDir,
+  isCheckpointId,
+  isWorkspaceHash,
+  isObjectId,
+  isOmitted,
   enumerateWorkspaceCandidates,
   extractTurnToolAttribution,
   hashWorkspaceRoot,
@@ -32,10 +33,17 @@ import {
   type CheckpointSummary,
   type EnumeratedCandidates,
 } from "./checkpoint-fs.js";
-import { runGit } from "./git-command.js";
+import {
+  workspacePaths as pathsFor,
+  withWorkspaceLock,
+  requireGitOk,
+  ensureShadowRepo,
+  runShadow as runInShadow,
+  pinCheckpoint as pin,
+  isPinned,
+} from "./checkpoint-shadow.js";
 
 export {
-  checkAncestorsClean,
   checkAncestorsStatus,
   hashWorkspaceRoot,
   isSafeRelativeCheckpointPath,
@@ -103,12 +111,18 @@ export interface CheckpointService {
     cwd: string;
     toolCalls: readonly ToolCallRecord[];
     stopReason?: string;
+    signal?: AbortSignal;
   }): Promise<void>;
   listCheckpoints(cwd: string): Promise<readonly CheckpointSummary[]>;
-  loadCheckpoint(workspaceHash: string, checkpointId: string): Promise<CheckpointRecord | null>;
-  readBlob(workspaceHash: string, oid: string): Promise<Buffer>;
+  loadCheckpoint(workspaceHash: string, checkpointId: string, touch?: boolean): Promise<CheckpointRecord | null>;
+  readBlob(workspaceHash: string, oid: string, timeoutMs?: number): Promise<Buffer>;
   verifyShadowSnapshot(record: CheckpointRecord): Promise<boolean>;
-  enumerateWorkspace(worktreeRoot: string, timeoutMs?: number): Promise<EnumeratedCandidates | null>;
+  enumerateWorkspace(
+    worktreeRoot: string,
+    timeoutMs?: number,
+    includeMissing?: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<EnumeratedCandidates | null>;
 }
 
 const DEFAULT_LIMITS: Required<CheckpointLimits> = {
@@ -121,116 +135,32 @@ const DEFAULT_LIMITS: Required<CheckpointLimits> = {
 };
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const SHADOW_GIT_ARGS = [
-  "-c",
-  `core.hooksPath=${devNull}`,
-  "-c",
-  "core.autocrlf=false",
-  "-c",
-  "core.safecrlf=false",
-  "-c",
-  "gc.auto=0",
-];
-
-function requireGitOk(result: Awaited<ReturnType<typeof runGit>>, op: string): Buffer {
-  if (!result.ok) throw new Error(`git ${op} failed: ${result.stderr.trim() || result.reason}`);
-  return result.stdout;
-}
-
-function assertNotAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) throw new Error("Capture aborted");
-}
-
-function shadowGitEnv(
-  baseEnv: NodeJS.ProcessEnv,
-  repoDir: string,
-  workTree?: string,
-  indexFile?: string,
-): NodeJS.ProcessEnv {
-  return {
-    ...scrubGitEnv(baseEnv),
-    GIT_DIR: repoDir,
-    ...(workTree ? { GIT_WORK_TREE: workTree } : {}),
-    ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
-  };
-}
 
 export function createCheckpointService(options: CheckpointServiceOptions): CheckpointService {
   const env = options.env ?? process.env;
   const discoveryEnv = scrubDiscoveryGitEnv(env);
   const stateDir = options.stateDir ?? resolveStateDir(env);
-  const checkpointsBaseDir = path.join(stateDir, "checkpoints");
+
   const now = options.now ?? Date.now;
   const limits: Required<CheckpointLimits> = { ...DEFAULT_LIMITS, ...options.limits };
 
-  const workspaceLocks = new Map<string, Promise<void>>();
-  const activeCaptures = new Map<string, number>();
-  const pinnedCheckpoints = new Map<string, Map<string, number>>();
   const activeRestores = new Map<string, Promise<void>>();
   let idSeq = 0;
-
-  const workspacePaths = (hash: string) => {
-    const dir = path.join(checkpointsBaseDir, hash);
-    return {
-      dir,
-      repoDir: path.join(dir, "repo.git"),
-      metaDir: path.join(dir, "meta"),
-      tmpDir: path.join(dir, "tmp"),
-      indexPath: path.join(dir, "index.json"),
-      metaPath: (id: string) => path.join(dir, "meta", `${id}.json`),
-    };
+  const workspacePaths = (hash: string) => pathsFor(stateDir, hash);
+  const runShadow = runInShadow.bind(null, env);
+  const pinCheckpoint: CheckpointService["pinCheckpoint"] = (hash, id) => {
+    if (!isWorkspaceHash(hash) || !isCheckpointId(id)) throw new Error("Invalid checkpoint pin");
+    return pin(workspacePaths(hash), id);
   };
-
-  const runShadow = (
-    paths: ReturnType<typeof workspacePaths>,
-    args: readonly string[],
-    opts: { timeoutMs: number; maxBytes?: number; input?: string | Buffer; workTree?: string; indexFile?: string },
-  ) =>
-    runGit([...SHADOW_GIT_ARGS, ...args], {
-      cwd: paths.dir,
-      env: shadowGitEnv(env, paths.repoDir, opts.workTree, opts.indexFile),
-      timeoutMs: opts.timeoutMs,
-      maxBytes: opts.maxBytes ?? 256 * 1024,
-      ...(opts.input !== undefined ? { input: opts.input } : {}),
-    });
-
-  const withWorkspaceLock = async <T>(hash: string, fn: () => Promise<T>): Promise<T> => {
-    const prev = workspaceLocks.get(hash) ?? Promise.resolve();
-    let release!: () => void;
-    const chain = prev.then(
-      () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-        }),
-    );
-    workspaceLocks.set(hash, chain);
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (workspaceLocks.get(hash) === chain) workspaceLocks.delete(hash);
-    }
-  };
-
-  const isPinned = (hash: string, id: string): boolean => (pinnedCheckpoints.get(hash)?.get(id) ?? 0) > 0;
-
-  const pinCheckpoint = (workspaceHash: string, checkpointId: string): (() => void) => {
-    let map = pinnedCheckpoints.get(workspaceHash);
-    if (!map) {
-      map = new Map();
-      pinnedCheckpoints.set(workspaceHash, map);
-    }
-    map.set(checkpointId, (map.get(checkpointId) ?? 0) + 1);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const next = (map.get(checkpointId) ?? 0) - 1;
-      if (next <= 0) map.delete(checkpointId);
-      else map.set(checkpointId, next);
-      if (map.size === 0) pinnedCheckpoints.delete(workspaceHash);
-    };
+  const readRecord = (hash: string, id: string) => {
+    if (!isWorkspaceHash(hash) || !isCheckpointId(id)) return null;
+    const paths = workspacePaths(hash);
+    if (!fs.existsSync(paths.indexPath)) return null;
+    paths.validate();
+    const summary = readWorkspaceIndex(paths.indexPath, hash).find((entry) => entry.id === id);
+    if (!summary) return null;
+    const record = parseCheckpointRecord(readJsonRecord(paths.metaPath(id)));
+    return record?.id === id && record.workspaceHash === hash && record.treeOid === summary.treeOid ? record : null;
   };
 
   const resolveWorkspaceKey = async (cwd: string): Promise<{ root: string; hash: string } | null> => {
@@ -270,54 +200,24 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     }
   };
 
-  const ensureShadowRepo = async (hash: string, timeLeft: () => number): Promise<void> => {
-    const paths = workspacePaths(hash);
-    await ensurePrivateDir(checkpointsBaseDir);
-    await ensurePrivateDir(paths.dir);
-    await ensurePrivateDir(paths.metaDir);
-    await ensurePrivateDir(paths.tmpDir);
-    if (fs.existsSync(path.join(paths.repoDir, "HEAD"))) return;
-    await ensurePrivateDir(paths.repoDir);
-    const init = await runGit([...SHADOW_GIT_ARGS, "init", "--bare", "--template=", "-b", "main", paths.repoDir], {
-      cwd: paths.dir,
-      env: scrubGitEnv(env),
-      timeoutMs: timeLeft(),
-      maxBytes: 256 * 1024,
-    });
-    requireGitOk(init, "init");
-  };
-
-  const pruneLocked = async (
-    hash: string,
-    entries: CheckpointSummary[],
-    timeLeft: () => number,
-  ): Promise<CheckpointSummary[]> => {
-    const paths = workspacePaths(hash);
-    let kept = [...entries];
-    const totalBytesOf = (list: readonly CheckpointSummary[]) => list.reduce((sum, item) => sum + item.totalBytes, 0);
-    const evicted: CheckpointSummary[] = [];
-
-    while (kept.length > limits.maxCheckpoints || totalBytesOf(kept) > limits.maxWorkspaceBytes) {
+  function retention(paths: ReturnType<typeof workspacePaths>, summary: CheckpointSummary) {
+    const kept = readWorkspaceIndex(paths.indexPath, paths.hash);
+    if (kept.some((entry) => entry.id === summary.id)) throw new Error("Duplicate checkpoint");
+    const victims: CheckpointSummary[] = [];
+    let bytes = kept.reduce((total, item) => total + item.totalBytes, summary.totalBytes);
+    while (kept.length + 1 > limits.maxCheckpoints || bytes > limits.maxWorkspaceBytes) {
       const victim = kept
-        .filter((item) => !isPinned(hash, item.id))
+        .filter((item) => !isPinned(paths, item.id))
         .sort(
           (a, b) => a.lastAccessedAt - b.lastAccessedAt || a.createdAt - b.createdAt || a.id.localeCompare(b.id),
         )[0];
-      if (!victim) break;
-      evicted.push(victim);
-      kept = kept.filter((item) => item.id !== victim.id);
+      if (!victim) throw new Error("Checkpoint retention limit reached");
+      kept.splice(kept.indexOf(victim), 1);
+      victims.push(victim);
+      bytes -= victim.totalBytes;
     }
-    if (evicted.length === 0) return kept;
-
-    for (const item of evicted) {
-      await runShadow(paths, ["update-ref", "-d", item.refName], { timeoutMs: Math.max(1_000, timeLeft()) });
-      await fs.promises.rm(paths.metaPath(item.id), { force: true });
-    }
-    if ((activeCaptures.get(hash) ?? 0) === 0) {
-      await runShadow(paths, ["gc", "--prune=now", "--quiet"], { timeoutMs: Math.max(2_000, timeLeft()) });
-    }
-    return kept;
-  };
+    return { kept: [summary, ...kept], victims };
+  }
 
   const captureBeforeTurn: CheckpointService["captureBeforeTurn"] = async ({
     sessionId,
@@ -339,6 +239,11 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       return { kind: "failed", warning: `File checkpoint skipped: checkout unavailable (${checkout.reason}).` };
     }
 
+    if (!options.isEnabled()) return { kind: "disabled" };
+    const guard = () => {
+      if (signal?.aborted || !options.isEnabled()) throw new Error("Capture cancelled");
+      if (timeLeft() <= 0) throw new Error("Capture timed out");
+    };
     const worktreeRoot = checkout.toplevel;
     const hash = hashWorkspaceRoot(worktreeRoot);
     const paths = workspacePaths(hash);
@@ -347,44 +252,49 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     const checkpointId = `${createdAt}-${idSeq}-${randomBytes(4).toString("hex")}`;
     const refName = `refs/sgy/checkpoints/${checkpointId}`;
 
-    activeCaptures.set(hash, (activeCaptures.get(hash) ?? 0) + 1);
-    let decremented = false;
-    const releaseActiveCapture = () => {
-      if (decremented) return;
-      decremented = true;
-      const nextCount = (activeCaptures.get(hash) ?? 1) - 1;
-      if (nextCount <= 0) activeCaptures.delete(hash);
-      else activeCaptures.set(hash, nextCount);
-    };
-    let captureTmpDir: string | null = null;
-    let refCreated = false;
-    let metaWritten = false;
-    let published = false;
-
     try {
-      await withWorkspaceLock(hash, () => ensureShadowRepo(hash, timeLeft));
-      assertNotAborted(signal);
-
-      const enumerated = await enumerateWorkspaceCandidates(worktreeRoot, stateDir, env, timeLeft);
+      guard();
+      if (!isCheckpointId(checkpointId)) throw new Error("Invalid checkpoint id");
+      const enumerated = await enumerateWorkspaceCandidates(
+        worktreeRoot,
+        stateDir,
+        env,
+        () => (signal?.aborted || !options.isEnabled() ? 0 : timeLeft()),
+        [],
+        limits.maxFiles,
+      );
       if (!enumerated.ok) throw new Error(enumerated.message);
-      if (enumerated.data.paths.length > limits.maxFiles) {
+      if (enumerated.data.truncated) {
         throw new Error(`workspace exceeds ${limits.maxFiles} file checkpoint limit`);
       }
 
-      const ancestorCache = new Map<string, boolean>();
-      const stagedFiles: Array<{ relPath: string; mode: CheckpointFileMode; bytes: Buffer; sha256: string }> = [];
+      const omitted = enumerated.data.omitted;
+      const ancestorCache = new Map<string, AncestorStatus>();
+      const stagedFiles: Array<{
+        relPath: string;
+        mode: CheckpointFileMode;
+        permissions: number;
+        bytes: Buffer;
+        sha256: string;
+      }> = [];
       let totalBytes = 0;
 
       for (const relPath of enumerated.data.paths) {
-        assertNotAborted(signal);
-        if (timeLeft() <= 0) throw new Error("checkpoint capture timed out");
-        if (!(await checkAncestorsClean(worktreeRoot, relPath, ancestorCache))) continue;
+        guard();
+
+        if ((await checkAncestorsStatus(worktreeRoot, relPath, ancestorCache)) !== "clean") {
+          omitted.add(relPath);
+          continue;
+        }
         const readResult = await readSafeRegularFile(
           path.join(worktreeRoot, ...relPath.split("/")),
           limits.maxFileBytes,
           enumerated.data.stageModes.get(relPath),
         );
-        if (readResult === "skip") continue;
+        if (readResult === "skip") {
+          omitted.add(relPath);
+          continue;
+        }
         if (readResult === "too-large") {
           throw new Error(`file ${relPath} exceeds ${Math.round(limits.maxFileBytes / (1024 * 1024))} MiB limit`);
         }
@@ -395,124 +305,146 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
         stagedFiles.push({ relPath, ...readResult });
       }
 
-      assertNotAborted(signal);
-      captureTmpDir = await fs.promises.mkdtemp(path.join(paths.tmpDir, `cap-${checkpointId}-`));
-      const tempIndex = path.join(captureTmpDir, "index");
-      const tempMarks = path.join(captureTmpDir, "marks");
+      guard();
+      paths.validate(true);
+      return await withWorkspaceLock(paths, timeLeft, async (): Promise<CheckpointCaptureOutcome> => {
+        guard();
+        await ensureShadowRepo(paths, env, timeLeft);
+        guard();
+        paths.validate();
+        const captureTmpDir = await fs.promises.mkdtemp(path.join(paths.tmpDir, `cap-${checkpointId}-`));
+        let refAttempted = false;
+        let published = false;
+        let treeOid = EMPTY_TREE_OID;
+        try {
+          const tempIndex = path.join(captureTmpDir, "index");
+          const tempMarks = path.join(captureTmpDir, "marks");
 
-      const filesManifest: Record<string, CheckpointFileEntry> = {};
-      let treeOid = EMPTY_TREE_OID;
+          const filesManifest: Record<string, CheckpointFileEntry> = Object.create(null);
 
-      if (stagedFiles.length > 0) {
-        const chunks: Buffer[] = [];
-        for (let i = 0; i < stagedFiles.length; i += 1) {
-          const item = stagedFiles[i]!;
-          chunks.push(
-            Buffer.from(`blob\nmark :${i + 1}\ndata ${item.bytes.length}\n`, "utf8"),
-            item.bytes,
-            Buffer.from("\n"),
+          if (stagedFiles.length > 0) {
+            const chunks: Buffer[] = [];
+            for (let i = 0; i < stagedFiles.length; i += 1) {
+              const item = stagedFiles[i]!;
+              chunks.push(
+                Buffer.from(`blob\nmark :${i + 1}\ndata ${item.bytes.length}\n`, "utf8"),
+                item.bytes,
+                Buffer.from("\n"),
+              );
+            }
+            chunks.push(Buffer.from("done\n", "utf8"));
+
+            requireGitOk(
+              await runShadow(paths, ["fast-import", "--quiet", "--done", `--export-marks=${tempMarks}`], {
+                timeoutMs: timeLeft(),
+                indexFile: tempIndex,
+                input: Buffer.concat(chunks),
+              }),
+              "fast-import",
+            );
+
+            const markToOid = new Map<string, string>();
+            for (const line of (await fs.promises.readFile(tempMarks, "utf8")).split(/\r?\n/)) {
+              const space = line.indexOf(" ");
+              if (space !== -1) markToOid.set(line.slice(0, space), line.slice(space + 1).trim());
+            }
+
+            const indexLines: string[] = [];
+            for (let i = 0; i < stagedFiles.length; i += 1) {
+              const item = stagedFiles[i]!;
+              const oid = markToOid.get(`:${i + 1}`)!;
+              if (!isObjectId(oid)) throw new Error("Invalid imported object id");
+              indexLines.push(`${item.mode} ${oid}\t${item.relPath}\x00`);
+              filesManifest[item.relPath] = {
+                path: item.relPath,
+                mode: item.mode,
+                permissions: item.permissions,
+                oid,
+                sha256: item.sha256,
+                size: item.bytes.length,
+              };
+            }
+
+            requireGitOk(
+              await runShadow(paths, ["update-index", "-z", "--index-info"], {
+                timeoutMs: timeLeft(),
+                indexFile: tempIndex,
+                input: indexLines.join(""),
+              }),
+              "update-index",
+            );
+
+            const writtenTree = requireGitOk(
+              await runShadow(paths, ["write-tree"], {
+                timeoutMs: timeLeft(),
+                maxBytes: 64 * 1024,
+                indexFile: tempIndex,
+              }),
+              "write-tree",
+            );
+            treeOid = writtenTree.toString("utf8").trim();
+          }
+
+          guard();
+          if (!isObjectId(treeOid)) throw new Error("Invalid checkpoint tree id");
+          refAttempted = true;
+          requireGitOk(
+            await runShadow(paths, ["update-ref", "--no-deref", refName, treeOid, "0".repeat(40)], {
+              timeoutMs: timeLeft(),
+              maxBytes: 64 * 1024,
+            }),
+            "update-ref",
           );
-        }
-        chunks.push(Buffer.from("done\n", "utf8"));
+          guard();
+          paths.validate();
 
-        requireGitOk(
-          await runShadow(paths, ["fast-import", "--quiet", "--done", `--export-marks=${tempMarks}`], {
-            timeoutMs: timeLeft(),
-            workTree: worktreeRoot,
-            indexFile: tempIndex,
-            input: Buffer.concat(chunks),
-          }),
-          "fast-import",
-        );
-
-        const markToOid = new Map<string, string>();
-        for (const line of (await fs.promises.readFile(tempMarks, "utf8")).split(/\r?\n/)) {
-          const space = line.indexOf(" ");
-          if (space !== -1) markToOid.set(line.slice(0, space), line.slice(space + 1).trim());
-        }
-
-        const indexLines: string[] = [];
-        for (let i = 0; i < stagedFiles.length; i += 1) {
-          const item = stagedFiles[i]!;
-          const oid = markToOid.get(`:${i + 1}`)!;
-          indexLines.push(`${item.mode} ${oid}\t${item.relPath}\x00`);
-          filesManifest[item.relPath] = {
-            path: item.relPath,
-            mode: item.mode,
-            oid,
-            sha256: item.sha256,
-            size: item.bytes.length,
+          const summary: CheckpointSummary = {
+            id: checkpointId,
+            workspaceRoot: worktreeRoot,
+            workspaceHash: hash,
+            sessionId,
+            turnId,
+            createdAt,
+            lastAccessedAt: createdAt,
+            promptSnippet: sanitizePromptSnippet(promptText),
+            treeOid,
+            refName,
+            fileCount: stagedFiles.length,
+            totalBytes,
           };
+          const record = { ...summary, files: filesManifest, omitted: [...omitted] } satisfies CheckpointRecord;
+          if (!parseCheckpointRecord(record)) throw new Error("Invalid checkpoint manifest");
+          const { kept, victims } = retention(paths, summary);
+          guard();
+          writeJsonAtomic(paths.metaPath(checkpointId), record);
+          guard();
+          writeJsonAtomic(paths.indexPath, { version: 1, workspaceRoot: worktreeRoot, checkpoints: kept });
+          published = true;
+          for (const item of victims) {
+            requireGitOk(
+              await runShadow(paths, ["update-ref", "--no-deref", "-d", item.refName, item.treeOid], {
+                timeoutMs: Math.max(1000, timeLeft()),
+              }),
+              "prune",
+            );
+            paths.validate();
+            fs.rmSync(paths.metaPath(item.id), { force: true });
+          }
+          if (victims.length)
+            await runShadow(paths, ["gc", "--prune=now", "--quiet"], { timeoutMs: Math.max(2000, timeLeft()) });
+          return { kind: "captured", handle: { checkpointId, workspaceRoot: worktreeRoot, workspaceHash: hash } };
+        } finally {
+          paths.validate();
+          await fs.promises.rm(captureTmpDir, { recursive: true, force: true });
+          if (!published && refAttempted) {
+            paths.validate();
+            fs.rmSync(paths.metaPath(checkpointId), { force: true });
+            await runShadow(paths, ["update-ref", "--no-deref", "-d", refName, treeOid], { timeoutMs: 2000 });
+          }
         }
-
-        requireGitOk(
-          await runShadow(paths, ["update-index", "-z", "--index-info"], {
-            timeoutMs: timeLeft(),
-            workTree: worktreeRoot,
-            indexFile: tempIndex,
-            input: indexLines.join(""),
-          }),
-          "update-index",
-        );
-
-        const writtenTree = requireGitOk(
-          await runShadow(paths, ["write-tree"], {
-            timeoutMs: timeLeft(),
-            maxBytes: 64 * 1024,
-            workTree: worktreeRoot,
-            indexFile: tempIndex,
-          }),
-          "write-tree",
-        );
-        treeOid = writtenTree.toString("utf8").trim();
-      }
-
-      assertNotAborted(signal);
-      requireGitOk(
-        await runShadow(paths, ["update-ref", refName, treeOid], {
-          timeoutMs: timeLeft(),
-          maxBytes: 64 * 1024,
-        }),
-        "update-ref",
-      );
-      refCreated = true;
-
-      const summary: CheckpointSummary = {
-        id: checkpointId,
-        workspaceRoot: worktreeRoot,
-        workspaceHash: hash,
-        sessionId,
-        turnId,
-        createdAt,
-        lastAccessedAt: createdAt,
-        promptSnippet: sanitizePromptSnippet(promptText),
-        treeOid,
-        refName,
-        fileCount: stagedFiles.length,
-        totalBytes,
-      };
-      writeJsonAtomic(paths.metaPath(checkpointId), { ...summary, files: filesManifest } satisfies CheckpointRecord);
-      metaWritten = true;
-
-      await withWorkspaceLock(hash, async () => {
-        const existing = readWorkspaceIndex(paths.indexPath);
-        const next = [summary, ...existing.filter((item) => item.id !== checkpointId)];
-        releaseActiveCapture();
-        const pruned = await pruneLocked(hash, next, timeLeft);
-        writeJsonAtomic(paths.indexPath, { version: 1, workspaceRoot: worktreeRoot, checkpoints: pruned });
-        published = true;
       });
-
-      return { kind: "captured", handle: { checkpointId, workspaceRoot: worktreeRoot, workspaceHash: hash } };
     } catch (error) {
-      releaseActiveCapture();
-      if (metaWritten && !published) await fs.promises.rm(paths.metaPath(checkpointId), { force: true });
-      if (refCreated && !published) {
-        await runShadow(paths, ["update-ref", "-d", refName], { timeoutMs: 2_000, maxBytes: 64 * 1024 });
-      }
       return { kind: "failed", warning: `File checkpoint skipped: ${errorMessage(error)}` };
-    } finally {
-      if (captureTmpDir) await fs.promises.rm(captureTmpDir, { recursive: true, force: true });
     }
   };
 
@@ -521,93 +453,106 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     cwd,
     toolCalls,
     stopReason,
+    signal,
   }) => {
     const { checkpointId, workspaceRoot, workspaceHash } = handle;
-    const paths = workspacePaths(workspaceHash);
-    const metaPath = paths.metaPath(checkpointId);
-    if (!fs.existsSync(metaPath)) return;
-    const record = parseCheckpointRecord(readJsonRecord(metaPath));
-    if (!record) return;
-
+    const active = () => options.isEnabled() && !signal?.aborted;
+    if (!active()) return;
     const deadline = Date.now() + limits.timeoutMs;
     const timeLeft = () => Math.max(0, deadline - Date.now());
+    const record = readRecord(workspaceHash, checkpointId);
+    if (!record || record.workspaceRoot !== workspaceRoot || record.postTurn) return;
+    const paths = workspacePaths(workspaceHash);
     const attribution = extractTurnToolAttribution(workspaceRoot, cwd, toolCalls);
-    const enumerated = await enumerateWorkspaceCandidates(workspaceRoot, stateDir, env, timeLeft);
-    const candidateSet = new Set<string>([
-      ...Object.keys(record.files),
-      ...attribution.diffPaths,
-      ...attribution.namedPaths,
-      ...(enumerated.ok ? enumerated.data.paths : []),
-    ]);
-    const stageModes = enumerated.ok ? enumerated.data.stageModes : new Map<string, CheckpointFileMode>();
-    const ancestorCache = new Map<string, boolean>();
-    const postFiles: Record<string, CheckpointPostTurnFile> = {};
+    const candidates = await enumerateWorkspace(workspaceRoot, timeLeft(), Object.keys(record.files), signal);
+    if (!active()) return;
+    const omitted = new Set(record.omitted);
+    const postFiles: Record<string, CheckpointPostTurnFile> = Object.create(null);
+    const cache = new Map<string, AncestorStatus>();
     let changedCount = 0;
-
-    for (const relPath of [...candidateSet].sort()) {
-      if (!isSafeRelativeCheckpointPath(relPath)) continue;
-      const pre = record.files[relPath];
-      const inDiff = attribution.diffPaths.has(relPath);
-      const inNamed = attribution.namedPaths.has(relPath);
-      const source: CheckpointPostTurnFile["source"] = inDiff ? "tool_diff" : inNamed ? "tool_path" : "workspace_scan";
-
-      const ancestorsOk = await checkAncestorsClean(workspaceRoot, relPath, ancestorCache);
-      const current = ancestorsOk
-        ? await readSafeRegularFile(
-            path.join(workspaceRoot, ...relPath.split("/")),
-            limits.maxFileBytes,
-            stageModes.get(relPath),
-          )
-        : ("skip" as const);
-
+    let bytesLeft = limits.maxTotalBytes;
+    let incomplete = !candidates || candidates.truncated || stopReason !== "end_turn" || attribution.toolPathTruncated;
+    for (const rel of candidates?.paths.slice(0, limits.maxFiles) ?? []) {
+      if (!active()) return;
+      if (timeLeft() <= 0) {
+        incomplete = true;
+        break;
+      }
+      if (isOmitted(rel, omitted)) continue;
+      const pre = record.files[rel];
+      const diff = attribution.writes.get(rel);
+      const status = await checkAncestorsStatus(workspaceRoot, rel, cache);
+      if (status === "unsafe") continue;
+      const target = path.join(workspaceRoot, rel);
+      const current =
+        status === "missing"
+          ? "skip"
+          : await readSafeRegularFile(
+              target,
+              Math.min(limits.maxFileBytes, bytesLeft),
+              candidates?.stageModes.get(rel),
+            );
       if (current === "too-large") {
-        postFiles[relPath] = { path: relPath, existed: true, source };
-        changedCount += 1;
+        incomplete = true;
         continue;
       }
       if (current === "skip") {
-        if (pre || inDiff || inNamed) {
-          postFiles[relPath] = { path: relPath, existed: false, source };
-          if (pre) changedCount += 1;
+        if (pre && !fs.lstatSync(target, { throwIfNoEntry: false })) {
+          postFiles[rel] = { path: rel, existed: false, source: "workspace_scan" };
+          changedCount++;
         }
         continue;
       }
-      const changed = !pre || pre.sha256 !== current.sha256 || pre.mode !== current.mode;
-      if (changed || inDiff || inNamed) {
-        postFiles[relPath] = {
-          path: relPath,
-          existed: true,
-          sha256: current.sha256,
-          size: current.bytes.length,
-          mode: current.mode,
-          source,
-        };
-        if (changed) changedCount += 1;
-      }
+      bytesLeft -= current.bytes.length;
+      const changed =
+        !pre || pre.sha256 !== current.sha256 || pre.permissions !== current.permissions || pre.mode !== current.mode;
+      const named = attribution.diffPaths.has(rel) || attribution.namedPaths.has(rel);
+      if (!changed && !named) continue;
+      const verified =
+        diff &&
+        diff.before === (pre?.sha256 ?? null) &&
+        diff.after === current.sha256 &&
+        (!pre || pre.permissions === current.permissions);
+      postFiles[rel] = {
+        path: rel,
+        existed: true,
+        sha256: current.sha256,
+        size: current.bytes.length,
+        mode: current.mode,
+        permissions: current.permissions,
+        ...(verified ? { beforeSha256: diff.before } : {}),
+        source: verified ? "tool_diff" : named ? "tool_path" : "workspace_scan",
+      };
+      if (changed) changedCount++;
     }
-
+    if (!active()) return;
     const postTurn: CheckpointPostTurnEvidence = {
       recordedAt: now(),
-      ...(stopReason ? { stopReason } : {}),
-      toolDiffPaths: [...new Set([...attribution.diffPaths, ...attribution.namedPaths])].sort(),
+      stopReason,
+      incomplete: incomplete || timeLeft() <= 0,
+      toolDiffPaths: Object.keys(postFiles).filter((rel) => postFiles[rel]!.source !== "workspace_scan"),
       toolPathTruncated: attribution.toolPathTruncated,
       hasUnattributedWriteTool: attribution.hasUnattributedWriteTool,
       files: postFiles,
     };
-
-    await withWorkspaceLock(workspaceHash, async () => {
-      if (!fs.existsSync(metaPath)) return;
-      writeJsonAtomic(metaPath, { ...record, changedFileCount: changedCount, postTurn } satisfies CheckpointRecord);
-      const indexEntries = readWorkspaceIndex(paths.indexPath);
-      if (indexEntries.some((item) => item.id === checkpointId)) {
-        writeJsonAtomic(paths.indexPath, {
-          version: 1,
-          workspaceRoot,
-          checkpoints: indexEntries.map((item) =>
-            item.id === checkpointId ? { ...item, changedFileCount: changedCount } : item,
-          ),
-        });
-      }
+    await withWorkspaceLock(paths, timeLeft, async () => {
+      const current = readRecord(workspaceHash, checkpointId);
+      if (!active() || current?.treeOid !== record.treeOid || current.postTurn) return;
+      const entries = readWorkspaceIndex(paths.indexPath, workspaceHash);
+      const next = {
+        ...record,
+        changedFileCount: changedCount,
+        postTurn: { ...postTurn, incomplete: postTurn.incomplete || timeLeft() <= 0 },
+      };
+      if (!active() || !parseCheckpointRecord(next)) return;
+      writeJsonAtomic(paths.metaPath(checkpointId), next);
+      writeJsonAtomic(paths.indexPath, {
+        version: 1,
+        workspaceRoot,
+        checkpoints: entries.map((item) =>
+          item.id === checkpointId ? { ...item, changedFileCount: changedCount } : item,
+        ),
+      });
     });
   };
 
@@ -616,37 +561,42 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     if (!key) return [];
     const paths = workspacePaths(key.hash);
     if (!fs.existsSync(paths.indexPath)) return [];
-    return readWorkspaceIndex(paths.indexPath).sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+    paths.validate();
+    return readWorkspaceIndex(paths.indexPath, key.hash).sort(
+      (a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id),
+    );
   };
 
-  const loadCheckpoint: CheckpointService["loadCheckpoint"] = async (workspaceHash, checkpointId) => {
-    const paths = workspacePaths(workspaceHash);
-    const metaPath = paths.metaPath(checkpointId);
-    if (!fs.existsSync(metaPath)) return null;
-    const record = parseCheckpointRecord(readJsonRecord(metaPath));
-    if (!record) return null;
-    const touchedAt = now();
-    await withWorkspaceLock(workspaceHash, async () => {
-      if (!fs.existsSync(paths.indexPath)) return;
-      const entries = readWorkspaceIndex(paths.indexPath);
-      if (!entries.some((item) => item.id === checkpointId)) return;
-      writeJsonAtomic(paths.indexPath, {
-        version: 1,
-        workspaceRoot: record.workspaceRoot,
-        checkpoints: entries.map((item) =>
-          item.id === checkpointId ? { ...item, lastAccessedAt: Math.max(item.lastAccessedAt, touchedAt) } : item,
-        ),
-      });
-    });
-    return record;
+  const loadCheckpoint: CheckpointService["loadCheckpoint"] = async (hash, id, touch = true) => {
+    const record = readRecord(hash, id);
+    if (!record || !touch) return record;
+    const paths = workspacePaths(hash);
+    const deadline = Date.now() + limits.timeoutMs;
+    return withWorkspaceLock(
+      paths,
+      () => deadline - Date.now(),
+      async () => {
+        const live = readRecord(hash, id);
+        if (!live) return null;
+        const entries = readWorkspaceIndex(paths.indexPath, hash);
+        writeJsonAtomic(paths.indexPath, {
+          version: 1,
+          workspaceRoot: live.workspaceRoot,
+          checkpoints: entries.map((item) =>
+            item.id === id ? { ...item, lastAccessedAt: Math.max(item.lastAccessedAt, now()) } : item,
+          ),
+        });
+        return live;
+      },
+    );
   };
 
-  const readBlob: CheckpointService["readBlob"] = async (workspaceHash, oid) => {
-    if (!/^[0-9a-f]{40}$/.test(oid)) throw new Error("Invalid checkpoint object id");
+  const readBlob: CheckpointService["readBlob"] = async (workspaceHash, oid, timeoutMs = limits.timeoutMs) => {
+    if (!isObjectId(oid)) throw new Error("Invalid checkpoint object id");
     const paths = workspacePaths(workspaceHash);
     return requireGitOk(
       await runShadow(paths, ["cat-file", "blob", oid], {
-        timeoutMs: limits.timeoutMs,
+        timeoutMs,
         maxBytes: limits.maxFileBytes + 64 * 1024,
       }),
       "cat-file",
@@ -654,22 +604,47 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
   };
 
   const verifyShadowSnapshot: CheckpointService["verifyShadowSnapshot"] = async (record) => {
-    const paths = workspacePaths(record.workspaceHash);
-    if (!fs.existsSync(path.join(paths.repoDir, "HEAD"))) return false;
-    const rev = await runShadow(paths, ["rev-parse", "--verify", "--quiet", `${record.refName}^{tree}`], {
-      timeoutMs: limits.timeoutMs,
-      maxBytes: 1024,
-    });
-    return rev.ok && rev.stdout.toString("utf8").trim() === record.treeOid;
+    if (!parseCheckpointRecord(record)) return false;
+    try {
+      const paths = workspacePaths(record.workspaceHash);
+      const rev = await runShadow(paths, ["rev-parse", "--verify", "--quiet", record.refName], {
+        timeoutMs: limits.timeoutMs,
+        maxBytes: 1024,
+      });
+      if (!rev.ok || rev.stdout.toString().trim() !== record.treeOid) return false;
+      const tree = await runShadow(paths, ["ls-tree", "-r", "-z", record.treeOid], {
+        timeoutMs: limits.timeoutMs,
+        maxBytes: 16 * 1024 * 1024,
+      });
+      if (!tree.ok) return false;
+      const entries = tree.stdout.toString().split("\0").filter(Boolean);
+      return (
+        entries.length === record.fileCount &&
+        entries.every((line) => {
+          const tab = line.indexOf("\t");
+          const entry = record.files[line.slice(tab + 1)];
+          return entry && line.slice(0, tab) === entry.mode + " blob " + entry.oid;
+        })
+      );
+    } catch {
+      return false;
+    }
   };
 
   const enumerateWorkspace: CheckpointService["enumerateWorkspace"] = async (
     worktreeRoot,
     timeoutMs = limits.timeoutMs,
+    includeMissing = [],
+    signal,
   ) => {
     const deadline = Date.now() + timeoutMs;
-    const res = await enumerateWorkspaceCandidates(worktreeRoot, stateDir, env, () =>
-      Math.max(0, deadline - Date.now()),
+    const res = await enumerateWorkspaceCandidates(
+      worktreeRoot,
+      stateDir,
+      env,
+      () => (signal?.aborted || !options.isEnabled() ? 0 : Math.max(0, deadline - Date.now())),
+      includeMissing,
+      limits.maxFiles,
     );
     return res.ok ? res.data : null;
   };

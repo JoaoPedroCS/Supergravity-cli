@@ -5695,6 +5695,7 @@ describe("<RestoreOverlay />", () => {
     await svc.recordPostTurnEvidence({
       handle: cap.handle,
       cwd: repo,
+      stopReason: "end_turn",
       toolCalls: [
         {
           toolCallId: "tc-1",
@@ -5849,6 +5850,7 @@ describe("<RestoreOverlay />", () => {
     await svc.recordPostTurnEvidence({
       handle: cap1.handle,
       cwd: repo,
+      stopReason: "end_turn",
       toolCalls: [
         {
           toolCallId: "tc-1",
@@ -5870,6 +5872,7 @@ describe("<RestoreOverlay />", () => {
     });
     expect(cap2.kind).toBe("captured");
     if (cap2.kind !== "captured") return;
+    await svc.recordPostTurnEvidence({ handle: cap2.handle, cwd: repo, stopReason: "end_turn", toolCalls: [] });
 
     const onClose = vi.fn();
     const view = await renderTty(

@@ -15,6 +15,7 @@ export type CheckpointFileMode = "100644" | "100755";
 export interface CheckpointFileEntry {
   readonly path: string;
   readonly mode: CheckpointFileMode;
+  readonly permissions: number;
   readonly oid: string;
   readonly sha256: string;
   readonly size: number;
@@ -23,13 +24,16 @@ export interface CheckpointFileEntry {
 export interface CheckpointPostTurnFile {
   readonly path: string;
   readonly existed: boolean;
+  readonly beforeSha256?: string | null;
   readonly sha256?: string;
   readonly size?: number;
   readonly mode?: CheckpointFileMode;
+  readonly permissions?: number;
   readonly source: "tool_diff" | "tool_path" | "workspace_scan";
 }
 
 export interface CheckpointPostTurnEvidence {
+  readonly incomplete: boolean;
   readonly recordedAt: number;
   readonly stopReason?: string;
   readonly toolDiffPaths: readonly string[];
@@ -55,12 +59,15 @@ export interface CheckpointSummary {
 }
 
 export interface CheckpointRecord extends CheckpointSummary {
+  readonly omitted: readonly string[];
   readonly files: Readonly<Record<string, CheckpointFileEntry>>;
   readonly postTurn?: CheckpointPostTurnEvidence;
 }
 
 export interface EnumeratedCandidates {
   readonly paths: string[];
+  readonly truncated: boolean;
+  readonly omitted: Set<string>;
   readonly stageModes: Map<string, CheckpointFileMode>;
 }
 
@@ -137,13 +144,24 @@ function isInsideDir(candidate: string, dir: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-export async function ensurePrivateDir(dir: string): Promise<void> {
-  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") {
-    try {
-      await fs.promises.chmod(dir, 0o700);
-    } catch {}
-  }
+export function isCheckpointId(value: unknown): value is string {
+  return typeof value === "string" && /^(?:0|[1-9]\d{0,15})-[1-9]\d{0,15}-[0-9a-f]{8}$/.test(value);
+}
+
+export function isWorkspaceHash(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
+
+export function isObjectId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isDigest(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
 export type AncestorStatus = "clean" | "missing" | "unsafe";
@@ -169,7 +187,9 @@ export async function checkAncestorsStatus(
       try {
         await fs.promises.lstat(path.join(abs, ".git"));
         hasNestedGit = true;
-      } catch {}
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
       const status: AncestorStatus = st.isDirectory() && !st.isSymbolicLink() && !hasNestedGit ? "clean" : "unsafe";
       cache.set(current, status);
       if (status !== "clean") return status;
@@ -182,23 +202,11 @@ export async function checkAncestorsStatus(
   return "clean";
 }
 
-export async function checkAncestorsClean(
-  worktreeRoot: string,
-  relPath: string,
-  cache: Map<string, boolean>,
-): Promise<boolean> {
-  const statusCache = new Map<string, AncestorStatus>();
-  for (const [k, v] of cache) statusCache.set(k, v ? "clean" : "unsafe");
-  const status = await checkAncestorsStatus(worktreeRoot, relPath, statusCache);
-  for (const [k, v] of statusCache) cache.set(k, v === "clean");
-  return status === "clean";
-}
-
 export async function readSafeRegularFile(
   fullPath: string,
   maxFileBytes: number,
   indexMode?: CheckpointFileMode,
-): Promise<{ bytes: Buffer; mode: CheckpointFileMode; sha256: string } | "skip" | "too-large"> {
+): Promise<{ bytes: Buffer; mode: CheckpointFileMode; permissions: number; sha256: string } | "skip" | "too-large"> {
   let lstat: fs.Stats;
   try {
     lstat = await fs.promises.lstat(fullPath);
@@ -235,7 +243,8 @@ export async function readSafeRegularFile(
     const bytes = buf.subarray(0, total);
     const mode: CheckpointFileMode =
       process.platform === "win32" ? (indexMode ?? "100644") : (fstat.mode & 0o111) !== 0 ? "100755" : "100644";
-    return { bytes, mode, sha256: createHash("sha256").update(bytes).digest("hex") };
+    if (total !== fstat.size) return "skip";
+    return { bytes, mode, permissions: fstat.mode & 0o777, sha256: createHash("sha256").update(bytes).digest("hex") };
   } finally {
     await handle.close();
   }
@@ -246,10 +255,12 @@ export async function enumerateWorkspaceCandidates(
   stateDir: string,
   baseEnv: NodeJS.ProcessEnv,
   timeLeft: () => number,
+  includeMissing: readonly string[] = [],
+  maxFiles = 5000,
 ): Promise<{ ok: true; data: EnumeratedCandidates } | { ok: false; message: string }> {
   const { env: gitEnv } = await gitEnvForFolder(worktreeRoot, scrubDiscoveryGitEnv(baseEnv), timeLeft());
   const readEnv = { ...gitEnv, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" };
-  const [staged, others] = await Promise.all([
+  const [staged, others, ignored] = await Promise.all([
     runGit([...USER_READ_GIT_ARGS, "ls-files", "--stage", "-z"], {
       cwd: worktreeRoot,
       env: readEnv,
@@ -262,10 +273,23 @@ export async function enumerateWorkspaceCandidates(
       timeoutMs: timeLeft(),
       maxBytes: 16 * 1024 * 1024,
     }),
+    runGit([...USER_READ_GIT_ARGS, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], {
+      cwd: worktreeRoot,
+      env: readEnv,
+      timeoutMs: timeLeft(),
+      maxBytes: 16 * 1024 * 1024,
+    }),
   ]);
   if (!staged.ok) return { ok: false, message: `git ls-files --stage failed (${staged.reason})` };
   if (!others.ok) return { ok: false, message: `git ls-files --others failed (${others.reason})` };
 
+  if (!ignored.ok) return { ok: false, message: "Cannot check ignored files" };
+  const omitted = new Set<string>();
+  const addOmitted = (name: string) => {
+    const rel = name.replace(/\/$/, "");
+    if (isSafeRelativeCheckpointPath(rel)) omitted.add(rel);
+  };
+  for (const name of ignored.stdout.toString().split("\0")) addOmitted(name);
   const pathSet = new Set<string>();
   const stageModes = new Map<string, CheckpointFileMode>();
   const excludedTracked = new Set<string>();
@@ -278,6 +302,7 @@ export async function enumerateWorkspaceCandidates(
     const relPath = record.slice(tab + 1);
     if (modeRaw === "160000" || modeRaw === "120000") {
       excludedTracked.add(relPath);
+      addOmitted(relPath);
       continue;
     }
     if (!isSafeRelativeCheckpointPath(relPath)) continue;
@@ -287,12 +312,45 @@ export async function enumerateWorkspaceCandidates(
   }
 
   for (const relPath of others.stdout.toString("utf8").split("\0")) {
+    if (relPath.endsWith("/")) addOmitted(relPath);
     if (!relPath || excludedTracked.has(relPath) || !isSafeRelativeCheckpointPath(relPath)) continue;
     if (isInsideDir(path.join(worktreeRoot, ...relPath.split("/")), resolvedStateDir)) continue;
     pathSet.add(relPath);
   }
 
-  return { ok: true, data: { paths: [...pathSet].sort(), stageModes } };
+  for (const rel of includeMissing) {
+    if (isSafeRelativeCheckpointPath(rel) && !isInsideDir(path.join(worktreeRoot, rel), resolvedStateDir))
+      pathSet.add(rel);
+  }
+  const check = [...pathSet].filter((rel) => !isOmitted(rel, omitted));
+  if (check.length > maxFiles) return { ok: true, data: { paths: [], stageModes, omitted, truncated: true } };
+  const toCheck: string[] = [];
+  const cache = new Map<string, AncestorStatus>();
+  for (const rel of check) {
+    if (timeLeft() <= 0) return { ok: false, message: "Checkpoint scan timed out" };
+    if ((await checkAncestorsStatus(worktreeRoot, rel, cache)) !== "unsafe") toCheck.push(rel);
+  }
+  if (toCheck.length) {
+    const result = await runGit([...USER_READ_GIT_ARGS, "check-ignore", "--no-index", "--stdin", "-z"], {
+      cwd: worktreeRoot,
+      env: readEnv,
+      timeoutMs: timeLeft(),
+      maxBytes: 16 * 1024 * 1024,
+      input: toCheck.map((rel) => "./" + rel + "\0").join(""),
+    });
+    if (result.ok) {
+      for (const name of result.stdout.toString().split("\0")) addOmitted(name.replace(/^\.\//, ""));
+    } else if (result.exitCode !== 1) return { ok: false, message: "Cannot verify file exclusions" };
+  }
+  const paths = check.filter((rel) => !isOmitted(rel, omitted)).sort();
+  return { ok: true, data: { paths, stageModes, omitted, truncated: false } };
+}
+
+export function isOmitted(rel: string, omitted: ReadonlySet<string>): boolean {
+  for (let name = rel; name !== "."; name = path.posix.dirname(name)) {
+    if (omitted.has(name)) return true;
+  }
+  return false;
 }
 
 export function parseCheckpointSummary(raw: unknown): CheckpointSummary | null {
@@ -300,17 +358,20 @@ export function parseCheckpointSummary(raw: unknown): CheckpointSummary | null {
   const sessionId = parseSessionId(raw.sessionId);
   if (
     sessionId === null ||
-    typeof raw.id !== "string" ||
+    !isCheckpointId(raw.id) ||
     typeof raw.workspaceRoot !== "string" ||
-    typeof raw.workspaceHash !== "string" ||
+    !path.isAbsolute(raw.workspaceRoot) ||
+    !isWorkspaceHash(raw.workspaceHash) ||
+    raw.workspaceHash !== hashWorkspaceRoot(raw.workspaceRoot) ||
     typeof raw.turnId !== "string" ||
-    typeof raw.createdAt !== "number" ||
-    typeof raw.lastAccessedAt !== "number" ||
+    !isCount(raw.createdAt) ||
+    !raw.id.startsWith(String(raw.createdAt) + "-") ||
+    !isCount(raw.lastAccessedAt) ||
     typeof raw.promptSnippet !== "string" ||
-    typeof raw.treeOid !== "string" ||
-    typeof raw.refName !== "string" ||
-    typeof raw.fileCount !== "number" ||
-    typeof raw.totalBytes !== "number"
+    !isObjectId(raw.treeOid) ||
+    raw.refName !== "refs/sgy/checkpoints/" + raw.id ||
+    !isCount(raw.fileCount) ||
+    !isCount(raw.totalBytes)
   ) {
     return null;
   }
@@ -334,40 +395,78 @@ export function parseCheckpointSummary(raw: unknown): CheckpointSummary | null {
 export function parseCheckpointRecord(raw: unknown): CheckpointRecord | null {
   const summary = parseCheckpointSummary(raw);
   if (!summary || !isRecord(raw) || !isRecord(raw.files)) return null;
-  const files: Record<string, CheckpointFileEntry> = {};
+  if (
+    !Array.isArray(raw.omitted) ||
+    !raw.omitted.every((p) => typeof p === "string" && isSafeRelativeCheckpointPath(p))
+  )
+    return null;
+  const files: Record<string, CheckpointFileEntry> = Object.create(null);
   for (const [key, value] of Object.entries(raw.files)) {
     if (
       !isSafeRelativeCheckpointPath(key) ||
       !isRecord(value) ||
       value.path !== key ||
       (value.mode !== "100644" && value.mode !== "100755") ||
-      typeof value.oid !== "string" ||
-      typeof value.sha256 !== "string" ||
-      typeof value.size !== "number"
+      !isObjectId(value.oid) ||
+      !isDigest(value.sha256) ||
+      !isCount(value.permissions) ||
+      value.permissions > 0o777 ||
+      !isCount(value.size)
     ) {
       return null;
     }
-    files[key] = { path: key, mode: value.mode, oid: value.oid, sha256: value.sha256, size: value.size };
+    files[key] = {
+      path: key,
+      permissions: value.permissions,
+      mode: value.mode,
+      oid: value.oid,
+      sha256: value.sha256,
+      size: value.size,
+    };
   }
+  if (
+    Object.keys(files).length !== summary.fileCount ||
+    Object.values(files).reduce((sum, f) => sum + f.size, 0) !== summary.totalBytes
+  )
+    return null;
   let postTurn: CheckpointPostTurnEvidence | undefined;
-  if (isRecord(raw.postTurn) && typeof raw.postTurn.recordedAt === "number" && isRecord(raw.postTurn.files)) {
-    const ptFiles: Record<string, CheckpointPostTurnFile> = {};
+  if (isRecord(raw.postTurn) && isCount(raw.postTurn.recordedAt) && isRecord(raw.postTurn.files)) {
+    const ptFiles: Record<string, CheckpointPostTurnFile> = Object.create(null);
     for (const [key, value] of Object.entries(raw.postTurn.files)) {
-      if (!isSafeRelativeCheckpointPath(key) || !isRecord(value) || typeof value.existed !== "boolean") continue;
+      if (
+        !isSafeRelativeCheckpointPath(key) ||
+        !isRecord(value) ||
+        value.path !== key ||
+        typeof value.existed !== "boolean"
+      )
+        return null;
       const source =
         value.source === "tool_diff" || value.source === "tool_path" || value.source === "workspace_scan"
           ? value.source
           : "workspace_scan";
+      if (
+        source === "tool_diff" &&
+        (!value.existed ||
+          value.beforeSha256 !== (files[key]?.sha256 ?? null) ||
+          !isDigest(value.sha256) ||
+          !isCount(value.size) ||
+          !isCount(value.permissions) ||
+          (value.mode !== "100644" && value.mode !== "100755"))
+      )
+        return null;
       ptFiles[key] = {
+        ...(source === "tool_diff" ? { beforeSha256: files[key]?.sha256 ?? null } : {}),
         path: key,
         existed: value.existed,
         source,
-        ...(typeof value.sha256 === "string" ? { sha256: value.sha256 } : {}),
-        ...(typeof value.size === "number" ? { size: value.size } : {}),
+        ...(isCount(value.permissions) && value.permissions <= 0o777 ? { permissions: value.permissions } : {}),
+        ...(isDigest(value.sha256) ? { sha256: value.sha256 } : {}),
+        ...(isCount(value.size) ? { size: value.size } : {}),
         ...(value.mode === "100644" || value.mode === "100755" ? { mode: value.mode } : {}),
       };
     }
     postTurn = {
+      incomplete: raw.postTurn.incomplete !== false,
       recordedAt: raw.postTurn.recordedAt,
       ...(typeof raw.postTurn.stopReason === "string" ? { stopReason: raw.postTurn.stopReason } : {}),
       toolDiffPaths: Array.isArray(raw.postTurn.toolDiffPaths)
@@ -378,31 +477,24 @@ export function parseCheckpointRecord(raw: unknown): CheckpointRecord | null {
       files: ptFiles,
     };
   }
-  return { ...summary, files, ...(postTurn ? { postTurn } : {}) };
+  return { ...summary, omitted: raw.omitted, files, ...(postTurn ? { postTurn } : {}) };
 }
 
-export function readWorkspaceIndex(indexPath: string): CheckpointSummary[] {
+export function readWorkspaceIndex(indexPath: string, hash: string): CheckpointSummary[] {
   const raw = readJsonRecord(indexPath);
   if (!Array.isArray(raw.checkpoints)) return [];
   const entries: CheckpointSummary[] = [];
   for (const item of raw.checkpoints) {
     const parsed = parseCheckpointSummary(item);
-    if (parsed) entries.push(parsed);
+    if (parsed?.workspaceHash === hash && !entries.some((item) => item.id === parsed.id)) entries.push(parsed);
   }
   return entries;
 }
 
 function toPosixRelative(worktreeRoot: string, rawPath: string, fallbackCwd: string): string | null {
+  if (rawPath.split(path.sep).includes("..")) return null;
   const abs = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(fallbackCwd, rawPath);
-  let resolved = abs;
-  try {
-    resolved = fs.realpathSync(abs);
-  } catch {
-    try {
-      resolved = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs));
-    } catch {}
-  }
-  const rel = path.relative(worktreeRoot, resolved);
+  const rel = path.relative(worktreeRoot, abs);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
   const posixRel = rel.split(path.sep).join("/");
   return isSafeRelativeCheckpointPath(posixRel) ? posixRel : null;
@@ -411,12 +503,15 @@ function toPosixRelative(worktreeRoot: string, rawPath: string, fallbackCwd: str
 export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, toolCalls: readonly ToolCallRecord[]) {
   const diffPaths = new Set<string>();
   const namedPaths = new Set<string>();
+  const writes = new Map<string, { before: string | null; after: string }>();
+  const invalid = new Set<string>();
   let toolPathTruncated = false;
   let hasUnattributedWriteTool = false;
 
   for (const tc of toolCalls) {
     if (tc.local) continue;
     let callAttributed = false;
+    const described = new Set<string>();
     if (tc.diffPathsTruncated) toolPathTruncated = true;
     for (const diff of tc.diffs ?? []) {
       if (diff.pathTruncated) {
@@ -426,6 +521,25 @@ export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, to
       const rel = toPosixRelative(worktreeRoot, diff.path, cwd);
       if (rel) {
         diffPaths.add(rel);
+        described.add(rel);
+        if (
+          tc.kind !== "edit" ||
+          tc.status !== "completed" ||
+          tc.interrupted ||
+          tc.diffPathsTruncated ||
+          diff.precomputed ||
+          (tc.exitCode !== undefined && tc.exitCode !== 0)
+        ) {
+          invalid.add(rel);
+        } else {
+          const before = diff.oldText === null ? null : createHash("sha256").update(diff.oldText).digest("hex");
+          const previous = writes.get(rel);
+          if (previous && previous.after !== before) invalid.add(rel);
+          writes.set(rel, {
+            before: previous ? previous.before : before,
+            after: createHash("sha256").update(diff.newText).digest("hex"),
+          });
+        }
         callAttributed = true;
       }
     }
@@ -433,6 +547,7 @@ export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, to
       const rel = toPosixRelative(worktreeRoot, p, cwd);
       if (rel) {
         namedPaths.add(rel);
+        if (!described.has(rel)) invalid.add(rel);
         callAttributed = true;
       }
     }
@@ -445,5 +560,6 @@ export function extractTurnToolAttribution(worktreeRoot: string, cwd: string, to
       tc.hasValidSteps === true;
     if (tc.kind === "execute" || (!isReadOnly && !callAttributed)) hasUnattributedWriteTool = true;
   }
-  return { diffPaths, namedPaths, toolPathTruncated, hasUnattributedWriteTool };
+  for (const rel of invalid) writes.delete(rel);
+  return { diffPaths, namedPaths, toolPathTruncated, hasUnattributedWriteTool, writes };
 }

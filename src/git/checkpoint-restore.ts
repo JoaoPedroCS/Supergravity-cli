@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isOmitted, isCheckpointId } from "./checkpoint-fs.js";
 import { readCheckout } from "../acp/git-checkout.js";
 import type { SessionId } from "../domain/ids.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
@@ -28,7 +29,13 @@ export type RestoreConfidence = "proven" | "ambiguous" | "modified_after_turn" |
 
 export type ExpectedDiskState =
   | { readonly kind: "missing" }
-  | { readonly kind: "file"; readonly sha256: string; readonly mode: CheckpointFileMode; readonly size: number };
+  | {
+      readonly kind: "file";
+      readonly sha256: string;
+      readonly mode: CheckpointFileMode;
+      readonly permissions: number;
+      readonly size: number;
+    };
 
 export interface RestorePreviewFile {
   readonly path: string;
@@ -73,6 +80,7 @@ export type PreviewRestoreResult =
     };
 
 export interface PreviewRestoreOptions {
+  readonly signal?: AbortSignal;
   readonly service: CheckpointService;
   readonly checkpointId: string;
   readonly cwd: string;
@@ -253,22 +261,31 @@ function computePreviewDiff(
   return { added: stats.added, removed: stats.removed, isBinary: false, diffOps: collapsed };
 }
 
-async function collectOverlappingLaterPaths(
+async function collectOverlaps(
   service: CheckpointService,
   cwd: string,
   record: CheckpointRecord,
-): Promise<Set<string>> {
+  expired: () => boolean,
+) {
   const overlapping = new Set<string>();
   const all = await service.listCheckpoints(cwd);
+  let incomplete = false;
   for (const item of all) {
     if (item.id === record.id) continue;
-    if (item.createdAt < record.createdAt) continue;
-    if (item.createdAt === record.createdAt && item.id.localeCompare(record.id) <= 0) continue;
-    const later = await service.loadCheckpoint(record.workspaceHash, item.id);
-    if (!later?.postTurn) continue;
-    for (const relPath of Object.keys(later.postTurn.files)) overlapping.add(relPath);
+    if (expired()) {
+      incomplete = true;
+      break;
+    }
+    const other = await service.loadCheckpoint(record.workspaceHash, item.id, false);
+    if (!other?.postTurn) {
+      incomplete = true;
+      continue;
+    }
+    if (other.postTurn.recordedAt < record.createdAt) continue;
+    if (other.postTurn.incomplete) incomplete = true;
+    for (const rel of Object.keys(other.postTurn.files)) overlapping.add(rel);
   }
-  return overlapping;
+  return { overlapping, incomplete };
 }
 
 export async function previewRestore(options: PreviewRestoreOptions): Promise<PreviewRestoreResult> {
@@ -281,13 +298,19 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
     };
   }
 
+  const deadline = Date.now() + service.limits.timeoutMs;
+  const timeLeft = () => Math.max(0, deadline - Date.now());
+  const expired = () => timeLeft() === 0 || !!options.signal?.aborted || !service.isEnabled();
+  if (options.signal?.aborted) return { ok: false, reason: "disabled", message: "Preview cancelled" };
   const key = await service.resolveWorkspaceKey(cwd);
   if (!key) {
     return { ok: false, reason: "not-a-repo", message: "Not a Git repository: /restore requires a Git checkout." };
   }
 
-  const releasePin = service.pinCheckpoint(key.hash, checkpointId);
+  if (!isCheckpointId(checkpointId)) return { ok: false, reason: "not-found", message: "Invalid checkpoint id" };
+  let releasePin: (() => void) | undefined;
   try {
+    releasePin = service.pinCheckpoint(key.hash, checkpointId);
     const record = await service.loadCheckpoint(key.hash, checkpointId);
     if (!record) {
       releasePin();
@@ -302,51 +325,54 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
       return { ok: false, reason: "snapshot-missing", message: "Checkpoint snapshot is missing or damaged." };
     }
 
-    const [blockingSessions, enumerated, overlappingLaterPaths] = await Promise.all([
-      findBlockingSessions({ targetRoot: key.root, sessions, getLocalTitle, env, timeoutMs: service.limits.timeoutMs }),
-      service.enumerateWorkspace(key.root),
-      collectOverlappingLaterPaths(service, cwd, record),
+    const [blockingSessions, enumerated, overlaps] = await Promise.all([
+      findBlockingSessions({ targetRoot: key.root, sessions, getLocalTitle, env, timeoutMs: timeLeft() }),
+      service.enumerateWorkspace(key.root, timeLeft(), Object.keys(record.files), options.signal),
+      collectOverlaps(service, cwd, record, expired),
     ]);
-
-    const stageModes = enumerated?.stageModes ?? new Map<string, CheckpointFileMode>();
-    const candidatePaths = new Set<string>([
-      ...Object.keys(record.files),
-      ...Object.keys(record.postTurn?.files ?? {}),
-      ...(record.postTurn?.toolDiffPaths ?? []),
-      ...(enumerated?.paths ?? []),
-    ]);
-
+    const omitted = new Set(record.omitted);
+    const stageModes = enumerated?.stageModes;
+    const candidatePaths = enumerated?.paths ?? [];
+    let scanIncomplete = !enumerated || enumerated.truncated || overlaps.incomplete;
+    let remaining = service.limits.maxTotalBytes;
+    let blobBudget = service.limits.maxTotalBytes;
     const ancestorCache = new Map<string, AncestorStatus>();
     const files: RestorePreviewFile[] = [];
 
-    for (const relPath of [...candidatePaths].sort()) {
-      if (!isSafeRelativeCheckpointPath(relPath)) continue;
+    for (const relPath of candidatePaths.slice(0, service.limits.maxFiles)) {
+      if (expired()) {
+        scanIncomplete = true;
+        break;
+      }
+      if (!isSafeRelativeCheckpointPath(relPath) || isOmitted(relPath, omitted)) continue;
       const pre = record.files[relPath];
       const post = record.postTurn?.files[relPath];
+      if (!pre && (!post?.existed || post.source !== "tool_diff")) continue;
       const fullPath = path.join(key.root, ...relPath.split("/"));
 
       const ancestorStatus = await checkAncestorsStatus(key.root, relPath, ancestorCache);
       const lstat = ancestorStatus === "clean" ? await safeLstat(fullPath) : null;
 
       let currentKind: "missing" | "file" | "unsafe" | "too-large" = "missing";
-      let currentFile: { bytes: Buffer; mode: CheckpointFileMode; sha256: string } | null = null;
+      let currentFile: { bytes: Buffer; mode: CheckpointFileMode; permissions: number; sha256: string } | null = null;
       let unsafeReason = "";
 
       if (ancestorStatus === "unsafe") {
-        if (pre || post) {
-          currentKind = "unsafe";
-          unsafeReason = "Unsafe ancestor directory (symlink or nested repository)";
-        } else {
-          continue;
-        }
+        currentKind = "unsafe";
+        unsafeReason = "Unsafe ancestor directory (symlink or nested repository)";
       } else if (ancestorStatus === "missing" || lstat === null) {
         currentKind = "missing";
       } else if (lstat.isSymbolicLink() || !lstat.isFile()) {
         currentKind = "unsafe";
         unsafeReason = lstat.isSymbolicLink() ? "Target is a symlink" : "Target is not a regular file";
       } else {
-        const readRes = await readSafeRegularFile(fullPath, service.limits.maxFileBytes, stageModes.get(relPath));
+        const readRes = await readSafeRegularFile(
+          fullPath,
+          Math.min(remaining, service.limits.maxFileBytes),
+          stageModes?.get(relPath),
+        );
         if (readRes === "too-large") {
+          scanIncomplete = true;
           currentKind = "too-large";
           unsafeReason = "Current file exceeds size limit";
         } else if (readRes === "skip") {
@@ -354,12 +380,19 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
           unsafeReason = "Target changed or is not a safe regular file";
         } else {
           currentKind = "file";
+          remaining -= readRes.bytes.length;
           currentFile = readRes;
         }
       }
 
       if (currentKind === "missing" && !pre) continue;
-      if (currentKind === "file" && pre && currentFile!.sha256 === pre.sha256 && currentFile!.mode === pre.mode) {
+      if (
+        currentKind === "file" &&
+        pre &&
+        currentFile!.sha256 === pre.sha256 &&
+        currentFile!.mode === pre.mode &&
+        currentFile!.permissions === pre.permissions
+      ) {
         continue;
       }
 
@@ -392,21 +425,27 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
       } else if (!post) {
         confidence = "external";
         reason = "Modified after turn ended";
-      } else if (overlappingLaterPaths.has(relPath)) {
+      } else if (overlaps.overlapping.has(relPath)) {
         confidence = "overlapping";
-        reason = "Touched by a later turn";
-      } else if (post.source === "workspace_scan") {
+        reason = "Touched by a concurrent or later turn";
+      } else if (
+        post.source !== "tool_diff" ||
+        !post.existed ||
+        record.postTurn.incomplete ||
+        record.postTurn.stopReason !== "end_turn" ||
+        record.postTurn.toolPathTruncated
+      ) {
         confidence = "ambiguous";
         reason = record.postTurn.toolPathTruncated
           ? "Tool diff paths were truncated"
           : "Changed during turn without tool diff attribution";
       } else {
-        const matchesPost = post.existed
-          ? currentKind === "file" &&
-            post.sha256 !== undefined &&
-            currentFile!.sha256 === post.sha256 &&
-            currentFile!.mode === post.mode
-          : currentKind === "missing";
+        const matchesPost =
+          currentKind === "file" &&
+          post.sha256 !== undefined &&
+          currentFile!.sha256 === post.sha256 &&
+          currentFile!.mode === post.mode &&
+          currentFile!.permissions === post.permissions;
         if (!matchesPost) {
           confidence = "modified_after_turn";
           reason = "Modified after turn ended";
@@ -415,19 +454,32 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
           reason =
             effect === "delete"
               ? "Created by this turn · will delete"
-              : effect === "recreate"
-                ? "Deleted by this turn · will recreate"
-                : "Edited by this turn · will restore pre-turn content";
+              : "Edited by this turn · will restore pre-turn content";
           preselected = true;
         }
       }
 
-      const preBytes = pre ? await service.readBlob(key.hash, pre.oid) : null;
+      if (expired() || (pre && pre.size > blobBudget)) {
+        scanIncomplete = true;
+        break;
+      }
+      const preBytes = pre ? await service.readBlob(key.hash, pre.oid, timeLeft()) : null;
+      if (preBytes) {
+        blobBudget -= preBytes.length;
+        if (preBytes.length !== pre!.size || createHash("sha256").update(preBytes).digest("hex") !== pre!.sha256)
+          throw new Error("Invalid checkpoint blob");
+      }
       const diff = computePreviewDiff(currentFile ? currentFile.bytes : null, preBytes);
       const expectedCurrent: ExpectedDiskState =
         currentKind === "missing"
           ? { kind: "missing" }
-          : { kind: "file", sha256: currentFile!.sha256, mode: currentFile!.mode, size: currentFile!.bytes.length };
+          : {
+              kind: "file",
+              sha256: currentFile!.sha256,
+              mode: currentFile!.mode,
+              permissions: currentFile!.permissions,
+              size: currentFile!.bytes.length,
+            };
 
       files.push({
         path: relPath,
@@ -445,8 +497,14 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
       });
     }
 
+    if (options.signal?.aborted || !service.isEnabled()) throw new Error("Preview cancelled");
+    scanIncomplete ||= expired();
     const incompleteEvidence =
-      !record.postTurn || record.postTurn.toolPathTruncated || record.postTurn.hasUnattributedWriteTool;
+      scanIncomplete ||
+      !record.postTurn ||
+      record.postTurn.incomplete ||
+      record.postTurn.toolPathTruncated ||
+      record.postTurn.hasUnattributedWriteTool;
 
     return {
       ok: true,
@@ -456,14 +514,20 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
         workspaceHash: key.hash,
         record,
         ownerSessionId,
-        files,
+        files: scanIncomplete
+          ? files.map((file) =>
+              file.preselected
+                ? { ...file, preselected: false, confidence: "ambiguous" as const, reason: "Incomplete workspace scan" }
+                : file,
+            )
+          : files,
         blockingSessions,
         incompleteEvidence,
         dispose: releasePin,
       },
     };
   } catch (error) {
-    releasePin();
+    releasePin?.();
     return { ok: false, reason: "snapshot-missing", message: `Failed to build preview: ${errorMessage(error)}` };
   }
 }
