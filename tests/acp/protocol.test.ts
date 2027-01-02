@@ -14461,4 +14461,92 @@ describe("AcpClient pre-turn file checkpoints", () => {
     }
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("records post-turn evidence from live tool updates and coordinates checkout-local restore locking without blocking other checkouts", async () => {
+    const repoA = makeRepo();
+    const repoB = makeRepo();
+    const stateDir = mkTmp("sgy-acp-cp-coord-state-");
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir });
+
+    const { server, client } = await createConnectedClient(
+      {
+        onSessionPrompt(msg, child) {
+          const sidVal = String(msg.params?.sessionId);
+          const text = (msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "";
+          if (text === "edit app") {
+            fs.writeFileSync(path.join(repoA, "app.ts"), "export const v = 2;\n", "utf8");
+            child.notify("session/update", {
+              sessionId: sidVal,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-edit-1",
+                title: "Edit app.ts",
+                kind: "edit",
+                status: "completed",
+                content: [
+                  {
+                    type: "diff",
+                    path: path.join(repoA, "app.ts"),
+                    oldText: "export const v = 1;\n",
+                    newText: "export const v = 2;\n",
+                  },
+                ],
+              },
+            });
+          }
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { checkpointService: svc },
+    );
+    await client.start();
+    try {
+      const sA = await client.createSession(absPath(repoA));
+      const sB = await client.createSession(absPath(repoB));
+
+      // Turn records pre-turn snapshot and post-turn tool diff evidence
+      await client.sendPrompt(sA, "edit app");
+      const list = await svc.listCheckpoints(repoA);
+      expect(list).toHaveLength(1);
+      expect(list[0]!.changedFileCount).toBe(1);
+      const record = await svc.loadCheckpoint(list[0]!.workspaceHash, list[0]!.id);
+      expect(record?.postTurn?.toolDiffPaths).toEqual(["app.ts"]);
+      expect(record?.postTurn?.files["app.ts"]?.source).toBe("tool_diff");
+
+      // Hold checkout-local restore lock on repoA:
+      // - Turn on repoA waits for lock release
+      // - Turn on repoB proceeds immediately (no global turn lock!)
+      const keyA = await svc.resolveWorkspaceKey(repoA);
+      let releaseLock!: () => void;
+      let lockAcquired!: () => void;
+      const lockReady = new Promise<void>((resolve) => {
+        lockAcquired = resolve;
+      });
+      const lockPromise = svc.withCheckoutRestoreLock(keyA!.root, async () => {
+        lockAcquired();
+        await new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        });
+      });
+      await lockReady;
+
+      const promptsBefore = server.prompts.length;
+      const pA = client.sendPrompt(sA, "blocked on repoA");
+      await client.sendPrompt(sB, "unblocked on repoB");
+
+      // repoB completed while repoA is still waiting for the checkout-local lock
+      expect(server.prompts.slice(promptsBefore).map((p) => p.prompt[0]?.text)).toEqual(["unblocked on repoB"]);
+
+      releaseLock();
+      await lockPromise;
+      await pA;
+      expect(server.prompts.slice(promptsBefore).map((p) => p.prompt[0]?.text)).toEqual([
+        "unblocked on repoB",
+        "blocked on repoA",
+      ]);
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
 });

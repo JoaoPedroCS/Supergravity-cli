@@ -10,6 +10,7 @@ import type { ToolCallRecord } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
   checkAncestorsClean,
+  checkAncestorsStatus,
   ensurePrivateDir,
   enumerateWorkspaceCandidates,
   extractTurnToolAttribution,
@@ -22,6 +23,7 @@ import {
   sanitizePromptSnippet,
   scrubDiscoveryGitEnv,
   scrubGitEnv,
+  type AncestorStatus,
   type CheckpointFileEntry,
   type CheckpointFileMode,
   type CheckpointPostTurnEvidence,
@@ -34,6 +36,7 @@ import { runGit } from "./git-command.js";
 
 export {
   checkAncestorsClean,
+  checkAncestorsStatus,
   hashWorkspaceRoot,
   isSafeRelativeCheckpointPath,
   normalizeRootKey,
@@ -41,6 +44,7 @@ export {
   sanitizePromptSnippet,
   scrubDiscoveryGitEnv,
   scrubGitEnv,
+  type AncestorStatus,
   type CheckpointFileEntry,
   type CheckpointFileMode,
   type CheckpointPostTurnEvidence,
@@ -127,6 +131,15 @@ const SHADOW_GIT_ARGS = [
   "-c",
   "gc.auto=0",
 ];
+
+function requireGitOk(result: Awaited<ReturnType<typeof runGit>>, op: string): Buffer {
+  if (!result.ok) throw new Error(`git ${op} failed: ${result.stderr.trim() || result.reason}`);
+  return result.stdout;
+}
+
+function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("Capture aborted");
+}
 
 function shadowGitEnv(
   baseEnv: NodeJS.ProcessEnv,
@@ -230,7 +243,11 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     const key = await resolveWorkspaceKey(cwd);
     if (!key) return;
     const rootKey = normalizeRootKey(key.root);
-    while (activeRestores.has(rootKey)) await activeRestores.get(rootKey)?.catch(() => {});
+    while (activeRestores.has(rootKey)) {
+      try {
+        await activeRestores.get(rootKey);
+      } catch {}
+    }
   };
 
   const withCheckoutRestoreLock = async <T>(canonicalRoot: string, fn: () => Promise<T>): Promise<T> => {
@@ -267,7 +284,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       timeoutMs: timeLeft(),
       maxBytes: 256 * 1024,
     });
-    if (!init.ok) throw new Error(`Failed to initialize checkpoint shadow repo: ${init.stderr.trim() || init.reason}`);
+    requireGitOk(init, "init");
   };
 
   const pruneLocked = async (
@@ -293,15 +310,11 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     if (evicted.length === 0) return kept;
 
     for (const item of evicted) {
-      await runShadow(paths, ["update-ref", "-d", item.refName], { timeoutMs: Math.max(1_000, timeLeft()) }).catch(
-        () => {},
-      );
-      await fs.promises.rm(paths.metaPath(item.id), { force: true }).catch(() => {});
+      await runShadow(paths, ["update-ref", "-d", item.refName], { timeoutMs: Math.max(1_000, timeLeft()) });
+      await fs.promises.rm(paths.metaPath(item.id), { force: true });
     }
     if ((activeCaptures.get(hash) ?? 0) === 0) {
-      await runShadow(paths, ["gc", "--prune=now", "--quiet"], { timeoutMs: Math.max(2_000, timeLeft()) }).catch(
-        () => {},
-      );
+      await runShadow(paths, ["gc", "--prune=now", "--quiet"], { timeoutMs: Math.max(2_000, timeLeft()) });
     }
     return kept;
   };
@@ -350,7 +363,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
 
     try {
       await withWorkspaceLock(hash, () => ensureShadowRepo(hash, timeLeft));
-      if (signal?.aborted) throw new Error("Capture aborted");
+      assertNotAborted(signal);
 
       const enumerated = await enumerateWorkspaceCandidates(worktreeRoot, stateDir, env, timeLeft);
       if (!enumerated.ok) throw new Error(enumerated.message);
@@ -363,7 +376,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       let totalBytes = 0;
 
       for (const relPath of enumerated.data.paths) {
-        if (signal?.aborted) throw new Error("Capture aborted");
+        assertNotAborted(signal);
         if (timeLeft() <= 0) throw new Error("checkpoint capture timed out");
         if (!(await checkAncestorsClean(worktreeRoot, relPath, ancestorCache))) continue;
         const readResult = await readSafeRegularFile(
@@ -382,7 +395,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
         stagedFiles.push({ relPath, ...readResult });
       }
 
-      if (signal?.aborted) throw new Error("Capture aborted");
+      assertNotAborted(signal);
       captureTmpDir = await fs.promises.mkdtemp(path.join(paths.tmpDir, `cap-${checkpointId}-`));
       const tempIndex = path.join(captureTmpDir, "index");
       const tempMarks = path.join(captureTmpDir, "marks");
@@ -402,13 +415,15 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
         }
         chunks.push(Buffer.from("done\n", "utf8"));
 
-        const imported = await runShadow(paths, ["fast-import", "--quiet", "--done", `--export-marks=${tempMarks}`], {
-          timeoutMs: timeLeft(),
-          workTree: worktreeRoot,
-          indexFile: tempIndex,
-          input: Buffer.concat(chunks),
-        });
-        if (!imported.ok) throw new Error(`git fast-import failed: ${imported.stderr.trim() || imported.reason}`);
+        requireGitOk(
+          await runShadow(paths, ["fast-import", "--quiet", "--done", `--export-marks=${tempMarks}`], {
+            timeoutMs: timeLeft(),
+            workTree: worktreeRoot,
+            indexFile: tempIndex,
+            input: Buffer.concat(chunks),
+          }),
+          "fast-import",
+        );
 
         const markToOid = new Map<string, string>();
         for (const line of (await fs.promises.readFile(tempMarks, "utf8")).split(/\r?\n/)) {
@@ -419,8 +434,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
         const indexLines: string[] = [];
         for (let i = 0; i < stagedFiles.length; i += 1) {
           const item = stagedFiles[i]!;
-          const oid = markToOid.get(`:${i + 1}`);
-          if (!oid || !/^[0-9a-f]{40}$/.test(oid)) throw new Error(`Missing blob OID for ${item.relPath}`);
+          const oid = markToOid.get(`:${i + 1}`)!;
           indexLines.push(`${item.mode} ${oid}\t${item.relPath}\x00`);
           filesManifest[item.relPath] = {
             path: item.relPath,
@@ -431,34 +445,36 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
           };
         }
 
-        const updatedIndex = await runShadow(paths, ["update-index", "-z", "--index-info"], {
-          timeoutMs: timeLeft(),
-          workTree: worktreeRoot,
-          indexFile: tempIndex,
-          input: indexLines.join(""),
-        });
-        if (!updatedIndex.ok) {
-          throw new Error(`git update-index failed: ${updatedIndex.stderr.trim() || updatedIndex.reason}`);
-        }
+        requireGitOk(
+          await runShadow(paths, ["update-index", "-z", "--index-info"], {
+            timeoutMs: timeLeft(),
+            workTree: worktreeRoot,
+            indexFile: tempIndex,
+            input: indexLines.join(""),
+          }),
+          "update-index",
+        );
 
-        const writtenTree = await runShadow(paths, ["write-tree"], {
-          timeoutMs: timeLeft(),
-          maxBytes: 64 * 1024,
-          workTree: worktreeRoot,
-          indexFile: tempIndex,
-        });
-        if (!writtenTree.ok) {
-          throw new Error(`git write-tree failed: ${writtenTree.stderr.trim() || writtenTree.reason}`);
-        }
-        treeOid = writtenTree.stdout.toString("utf8").trim();
+        const writtenTree = requireGitOk(
+          await runShadow(paths, ["write-tree"], {
+            timeoutMs: timeLeft(),
+            maxBytes: 64 * 1024,
+            workTree: worktreeRoot,
+            indexFile: tempIndex,
+          }),
+          "write-tree",
+        );
+        treeOid = writtenTree.toString("utf8").trim();
       }
 
-      if (signal?.aborted) throw new Error("Capture aborted");
-      const pinnedRef = await runShadow(paths, ["update-ref", refName, treeOid], {
-        timeoutMs: timeLeft(),
-        maxBytes: 64 * 1024,
-      });
-      if (!pinnedRef.ok) throw new Error(`git update-ref failed: ${pinnedRef.stderr.trim() || pinnedRef.reason}`);
+      assertNotAborted(signal);
+      requireGitOk(
+        await runShadow(paths, ["update-ref", refName, treeOid], {
+          timeoutMs: timeLeft(),
+          maxBytes: 64 * 1024,
+        }),
+        "update-ref",
+      );
       refCreated = true;
 
       const summary: CheckpointSummary = {
@@ -490,16 +506,13 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       return { kind: "captured", handle: { checkpointId, workspaceRoot: worktreeRoot, workspaceHash: hash } };
     } catch (error) {
       releaseActiveCapture();
-      if (metaWritten && !published)
-        await fs.promises.rm(paths.metaPath(checkpointId), { force: true }).catch(() => {});
+      if (metaWritten && !published) await fs.promises.rm(paths.metaPath(checkpointId), { force: true });
       if (refCreated && !published) {
-        await runShadow(paths, ["update-ref", "-d", refName], { timeoutMs: 2_000, maxBytes: 64 * 1024 }).catch(
-          () => {},
-        );
+        await runShadow(paths, ["update-ref", "-d", refName], { timeoutMs: 2_000, maxBytes: 64 * 1024 });
       }
       return { kind: "failed", warning: `File checkpoint skipped: ${errorMessage(error)}` };
     } finally {
-      if (captureTmpDir) await fs.promises.rm(captureTmpDir, { recursive: true, force: true }).catch(() => {});
+      if (captureTmpDir) await fs.promises.rm(captureTmpDir, { recursive: true, force: true });
     }
   };
 
@@ -519,14 +532,14 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     const deadline = Date.now() + limits.timeoutMs;
     const timeLeft = () => Math.max(0, deadline - Date.now());
     const attribution = extractTurnToolAttribution(workspaceRoot, cwd, toolCalls);
-    const enumerated = await enumerateWorkspaceCandidates(workspaceRoot, stateDir, env, timeLeft).catch(() => null);
+    const enumerated = await enumerateWorkspaceCandidates(workspaceRoot, stateDir, env, timeLeft);
     const candidateSet = new Set<string>([
       ...Object.keys(record.files),
       ...attribution.diffPaths,
       ...attribution.namedPaths,
-      ...(enumerated?.ok ? enumerated.data.paths : []),
+      ...(enumerated.ok ? enumerated.data.paths : []),
     ]);
-    const stageModes = enumerated?.ok ? enumerated.data.stageModes : new Map<string, CheckpointFileMode>();
+    const stageModes = enumerated.ok ? enumerated.data.stageModes : new Map<string, CheckpointFileMode>();
     const ancestorCache = new Map<string, boolean>();
     const postFiles: Record<string, CheckpointPostTurnFile> = {};
     let changedCount = 0;
@@ -544,7 +557,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
             path.join(workspaceRoot, ...relPath.split("/")),
             limits.maxFileBytes,
             stageModes.get(relPath),
-          ).catch(() => "skip" as const)
+          )
         : ("skip" as const);
 
       if (current === "too-large") {
@@ -631,12 +644,13 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
   const readBlob: CheckpointService["readBlob"] = async (workspaceHash, oid) => {
     if (!/^[0-9a-f]{40}$/.test(oid)) throw new Error("Invalid checkpoint object id");
     const paths = workspacePaths(workspaceHash);
-    const result = await runShadow(paths, ["cat-file", "blob", oid], {
-      timeoutMs: limits.timeoutMs,
-      maxBytes: limits.maxFileBytes + 64 * 1024,
-    });
-    if (!result.ok) throw new Error(`Failed to read checkpoint blob: ${result.stderr.trim() || result.reason}`);
-    return result.stdout;
+    return requireGitOk(
+      await runShadow(paths, ["cat-file", "blob", oid], {
+        timeoutMs: limits.timeoutMs,
+        maxBytes: limits.maxFileBytes + 64 * 1024,
+      }),
+      "cat-file",
+    );
   };
 
   const verifyShadowSnapshot: CheckpointService["verifyShadowSnapshot"] = async (record) => {

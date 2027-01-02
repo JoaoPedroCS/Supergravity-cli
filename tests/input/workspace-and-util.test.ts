@@ -6,7 +6,15 @@ import {
   sanitizePromptSnippet,
   scrubGitEnv,
 } from "../../src/git/checkpoints.js";
-import { sid } from "../helpers/ids.js";
+import { parseCheckpointRecord, parseCheckpointSummary } from "../../src/git/checkpoint-fs.js";
+import {
+  applyRestore,
+  findBlockingSessions,
+  formatBlockingSessionsMessage,
+  previewRestore,
+} from "../../src/git/checkpoint-restore.js";
+import { createSessionState } from "../../src/store/session-transitions.js";
+import { absPath, sid } from "../helpers/ids.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -3114,5 +3122,870 @@ describe("file checkpoints shadow-Git store", () => {
     });
     expect(scrubGitEnv({ GIT_DIR: "/bad" }).GIT_DIR).toBeUndefined();
     expect(hashWorkspaceRoot("/a/b")).toHaveLength(32);
+  });
+
+  it("previewRestore classifies proven, ambiguous, external, overlapping, and unsafe files and restores pre-turn user edits without touching Git", async () => {
+    const repo = makeTempDir("sgy-cp-restore-repo-");
+    const stateDir = makeTempDir("sgy-cp-restore-state-");
+    const outsideDir = makeTempDir("sgy-cp-restore-outside-");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+
+    writeFile(repo, "edited.ts", "committed\n");
+    writeFile(repo, "sub/deleted.ts", "keep me\n");
+    writeFile(repo, "shell.ts", "orig-shell\n");
+    writeFile(repo, "overlap.ts", "v0\n");
+    writeFile(repo, "external.ts", "ext-0\n");
+    writeFile(repo, "binary.dat", "\x00\x01\x02");
+    commitAll(repo, env);
+
+    // Earlier uncommitted user edit before turn (must be restored to THIS, not HEAD!)
+    writeFile(repo, "edited.ts", "user-edit-before-turn\nline2\n");
+    const indexBefore = fs.readFileSync(path.join(repo, ".git", "index"));
+    const headBefore = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim();
+
+    let tick = 10_000;
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env, now: () => (tick += 1_000) });
+
+    // Turn 1 capture
+    const cap1 = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-1",
+      cwd: repo,
+      promptText: "turn 1 edits",
+    });
+    expect(cap1.kind).toBe("captured");
+    if (cap1.kind !== "captured") return;
+
+    // Preview BEFORE post-turn evidence -> ambiguous, nothing preselected
+    writeFile(repo, "edited.ts", "agent-edit\nline2\nline3\n");
+    const noEvidencePreview = await previewRestore({
+      service: svc,
+      checkpointId: cap1.handle.checkpointId,
+      cwd: repo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(noEvidencePreview.ok).toBe(true);
+    if (!noEvidencePreview.ok) return;
+    expect(noEvidencePreview.preview.incompleteEvidence).toBe(true);
+    expect(noEvidencePreview.preview.files.find((f) => f.path === "edited.ts")).toMatchObject({
+      confidence: "ambiguous",
+      preselected: false,
+    });
+    noEvidencePreview.preview.dispose();
+
+    // Simulate turn 1 edits:
+    // - edited.ts: proven via tool diff
+    // - sub/deleted.ts + sub/: deleted, proven via diffPaths
+    // - created.ts: newly created, proven via tool diff
+    // - shell.ts: modified by execute tool (no diffPaths -> ambiguous!)
+    // - overlap.ts: modified in turn 1 AND later turn 2
+    // - binary.dat: modified via tool diff
+    fs.rmSync(path.join(repo, "sub"), { recursive: true, force: true });
+    writeFile(repo, "created.ts", "brand new\n");
+    writeFile(repo, "shell.ts", "changed-by-shell\n");
+    writeFile(repo, "overlap.ts", "v1\n");
+    fs.writeFileSync(path.join(repo, "binary.dat"), Buffer.from([0, 9, 9, 9]));
+
+    await svc.recordPostTurnEvidence({
+      handle: cap1.handle,
+      cwd: repo,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [
+            { path: "edited.ts", oldText: "user-edit-before-turn\nline2\n", newText: "agent-edit\nline2\nline3\n" },
+            { path: "created.ts", oldText: null, newText: "brand new\n" },
+            { path: "overlap.ts", oldText: "v0\n", newText: "v1\n" },
+            { path: "binary.dat", oldText: "", newText: "" },
+          ],
+          diffPaths: ["sub/deleted.ts"],
+        },
+        {
+          toolCallId: "tc-2",
+          name: "run_command",
+          title: "Run",
+          kind: "execute",
+          status: "completed",
+          locations: [],
+        },
+      ],
+    });
+
+    // Turn 2 overlaps overlap.ts
+    const cap2 = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-2",
+      cwd: repo,
+      promptText: "turn 2 overlap",
+    });
+    expect(cap2.kind).toBe("captured");
+    if (cap2.kind !== "captured") return;
+    writeFile(repo, "overlap.ts", "v2\n");
+    await svc.recordPostTurnEvidence({
+      handle: cap2.handle,
+      cwd: repo,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "tc-3",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [{ path: "overlap.ts", oldText: "v1\n", newText: "v2\n" }],
+        },
+      ],
+    });
+
+    // External post-turn edit on external.ts (not in turn 1 postTurn) and symlink on bad.txt
+    writeFile(repo, "external.ts", "ext-after\n");
+    writeFile(outsideDir, "secret.txt", "outside\n");
+    if (isPosix) {
+      fs.symlinkSync(path.join(outsideDir, "secret.txt"), path.join(repo, "bad-link.txt"));
+    }
+
+    const previewRes = await previewRestore({
+      service: svc,
+      checkpointId: cap1.handle.checkpointId,
+      cwd: repo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(previewRes.ok).toBe(true);
+    if (!previewRes.ok) return;
+
+    const byPath = new Map(previewRes.preview.files.map((f) => [f.path, f]));
+    expect(byPath.get("edited.ts")).toMatchObject({
+      effect: "restore",
+      confidence: "proven",
+      preselected: true,
+      added: 1,
+      removed: 2,
+    });
+    expect(byPath.get("sub/deleted.ts")).toMatchObject({
+      effect: "recreate",
+      confidence: "proven",
+      preselected: true,
+    });
+    expect(byPath.get("created.ts")).toMatchObject({
+      effect: "delete",
+      confidence: "proven",
+      preselected: true,
+      removed: 2,
+    });
+    expect(byPath.get("binary.dat")).toMatchObject({
+      effect: "restore",
+      confidence: "proven",
+      preselected: true,
+      isBinary: true,
+    });
+    expect(byPath.get("shell.ts")).toMatchObject({
+      effect: "restore",
+      confidence: "ambiguous",
+      preselected: false,
+    });
+    expect(byPath.get("overlap.ts")).toMatchObject({
+      effect: "restore",
+      confidence: "overlapping",
+      preselected: false,
+    });
+    expect(byPath.get("external.ts")).toMatchObject({
+      effect: "restore",
+      confidence: "external",
+      preselected: false,
+    });
+
+    // Apply ONLY the preselected proven paths
+    const selected = previewRes.preview.files.filter((f) => f.preselected).map((f) => f.path);
+    const applied = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: selected,
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    previewRes.preview.dispose();
+
+    expect(applied.ok).toBe(true);
+    expect(fs.readFileSync(path.join(repo, "edited.ts"), "utf8")).toBe("user-edit-before-turn\nline2\n");
+    expect(fs.readFileSync(path.join(repo, "sub/deleted.ts"), "utf8")).toBe("keep me\n");
+    expect(fs.existsSync(path.join(repo, "created.ts"))).toBe(false);
+    expect(fs.readFileSync(path.join(repo, "binary.dat"))).toEqual(Buffer.from([0, 1, 2]));
+    // Unselected files stayed untouched
+    expect(fs.readFileSync(path.join(repo, "shell.ts"), "utf8")).toBe("changed-by-shell\n");
+    expect(fs.readFileSync(path.join(repo, "external.ts"), "utf8")).toBe("ext-after\n");
+    // Git index & HEAD untouched
+    expect(fs.readFileSync(path.join(repo, ".git", "index")).equals(indexBefore)).toBe(true);
+    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim()).toBe(headBefore);
+  });
+
+  it("applyRestore rejects symlink swaps, changed content, traversal, busy builders/unresolved checkouts, reports partial failure, and retries cleanly", async () => {
+    const repo = makeTempDir("sgy-cp-adv-repo-");
+    const otherRepo = makeTempDir("sgy-cp-adv-other-");
+    const stateDir = makeTempDir("sgy-cp-adv-state-");
+    const outsideDir = makeTempDir("sgy-cp-adv-outside-");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+    initRepo(otherRepo, gitEnvFor(otherRepo));
+    writeFile(repo, "ok.txt", "before-ok\n");
+    writeFile(repo, "changed.txt", "before-changed\n");
+    writeFile(repo, "swapped.txt", "before-swapped\n");
+    writeFile(otherRepo, "other.txt", "other\n");
+    commitAll(repo, env);
+    commitAll(otherRepo, gitEnvFor(otherRepo));
+
+    let enabled = true;
+    const svc = createCheckpointService({ isEnabled: () => enabled, stateDir, env });
+    const cap = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-1",
+      cwd: repo,
+      promptText: "edit three",
+    });
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+
+    writeFile(repo, "ok.txt", "after-ok\n");
+    writeFile(repo, "changed.txt", "after-changed\n");
+    writeFile(repo, "swapped.txt", "after-swapped\n");
+    await svc.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd: repo,
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [
+            { path: "ok.txt", oldText: "before-ok\n", newText: "after-ok\n" },
+            { path: "changed.txt", oldText: "before-changed\n", newText: "after-changed\n" },
+            { path: "swapped.txt", oldText: "before-swapped\n", newText: "after-swapped\n" },
+          ],
+        },
+      ],
+    });
+
+    const previewRes = await previewRestore({
+      service: svc,
+      checkpointId: cap.handle.checkpointId,
+      cwd: repo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(previewRes.ok).toBe(true);
+    if (!previewRes.ok) return;
+
+    // 1. Busy builder on same checkout blocks, busy session on other checkout does NOT block, unresolved fails closed
+    const busyBuilder = {
+      ...createSessionState(sid("b-1"), absPath(repo)),
+      status: "working" as const,
+      role: "builder" as const,
+      parentSessionId: sid("s-1"),
+      title: "Worker One",
+    };
+    const busyOther = {
+      ...createSessionState(sid("s-other"), absPath(otherRepo)),
+      status: "thinking" as const,
+      title: "Other Repo",
+    };
+    const busyUnresolved = {
+      ...createSessionState(sid("s-missing"), absPath(path.join(repo, "does-not-exist-subdir"))),
+      status: "waiting_input" as const,
+      title: "Ghost Session",
+    };
+
+    expect(
+      await findBlockingSessions({ targetRoot: previewRes.preview.workspaceRoot, sessions: [busyOther], env }),
+    ).toEqual([]);
+    const blockers = await findBlockingSessions({
+      targetRoot: previewRes.preview.workspaceRoot,
+      sessions: [busyBuilder, busyOther, busyUnresolved],
+      env,
+    });
+    expect(blockers.map((b) => b.sessionId)).toEqual(["b-1", "s-missing"]);
+    expect(formatBlockingSessionsMessage(blockers)).toContain("Worker One (builder)");
+    expect(formatBlockingSessionsMessage(blockers)).toContain("Ghost Session (unresolved checkout)");
+
+    const blockedApply = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["ok.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [busyBuilder],
+      env,
+    });
+    expect(blockedApply).toMatchObject({ ok: false, reason: "busy" });
+    expect(fs.readFileSync(path.join(repo, "ok.txt"), "utf8")).toBe("after-ok\n");
+
+    // 2. Reject path traversal, changed owner, disabled opt-in
+    const badPath = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["../escape.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    expect(badPath).toMatchObject({ ok: false, reason: "invalid-path" });
+
+    const wrongOwner = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["ok.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-2"),
+      sessions: () => [],
+      env,
+    });
+    expect(wrongOwner).toMatchObject({ ok: false, reason: "owner-changed" });
+
+    enabled = false;
+    const disabledApply = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["ok.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    expect(disabledApply).toMatchObject({ ok: false, reason: "disabled" });
+    enabled = true;
+
+    // 3. Mutate changed.txt AND swap swapped.txt to a symlink outside checkout after preview -> partial failure!
+    writeFile(repo, "changed.txt", "modified-after-preview\n");
+    writeFile(outsideDir, "victim.txt", "DO NOT TOUCH\n");
+    if (isPosix) {
+      fs.unlinkSync(path.join(repo, "swapped.txt"));
+      fs.symlinkSync(path.join(outsideDir, "victim.txt"), path.join(repo, "swapped.txt"));
+    }
+
+    const partial = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: isPosix ? ["ok.txt", "changed.txt", "swapped.txt"] : ["ok.txt", "changed.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    previewRes.preview.dispose();
+
+    expect(partial.ok).toBe(false);
+    if (partial.ok) return;
+    expect(partial.reason).toBe("partial-failure");
+    expect(partial.restored).toEqual(["ok.txt"]);
+    expect(partial.failed.map((f) => f.path)).toEqual(isPosix ? ["changed.txt", "swapped.txt"] : ["changed.txt"]);
+    expect(fs.readFileSync(path.join(repo, "ok.txt"), "utf8")).toBe("before-ok\n");
+    expect(fs.readFileSync(path.join(repo, "changed.txt"), "utf8")).toBe("modified-after-preview\n");
+    expect(fs.readFileSync(path.join(outsideDir, "victim.txt"), "utf8")).toBe("DO NOT TOUCH\n");
+
+    // 4. Retry on fresh preview after resolving symlink: changed.txt is now unselected (modified_after_turn), manual selection succeeds!
+    if (isPosix) fs.unlinkSync(path.join(repo, "swapped.txt"));
+    const retryPreview = await previewRestore({
+      service: svc,
+      checkpointId: cap.handle.checkpointId,
+      cwd: repo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(retryPreview.ok).toBe(true);
+    if (!retryPreview.ok) return;
+    expect(retryPreview.preview.files.find((f) => f.path === "changed.txt")).toMatchObject({
+      confidence: "modified_after_turn",
+      preselected: false,
+      selectable: true,
+    });
+    const retryApply = await applyRestore({
+      service: svc,
+      preview: retryPreview.preview,
+      selectedPaths: ["changed.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    retryPreview.preview.dispose();
+    expect(retryApply).toMatchObject({ ok: true, restored: ["changed.txt"] });
+    expect(fs.readFileSync(path.join(repo, "changed.txt"), "utf8")).toBe("before-changed\n");
+  });
+
+  it("handles preview/apply error guards, empty repos, truncated tool paths, unsafe ancestors, recreate/delete races, and limits", async () => {
+    const emptyRepo = makeTempDir("sgy-cp-empty-repo-");
+    const otherRepo = makeTempDir("sgy-cp-other-repo-");
+    const nonGit = makeTempDir("sgy-cp-plain-");
+    const stateDir = makeTempDir("sgy-cp-edge-state-");
+    const outsideDir = makeTempDir("sgy-cp-edge-out-");
+    const env = gitEnvFor(emptyRepo);
+    initRepo(emptyRepo, env);
+    initRepo(otherRepo, gitEnvFor(otherRepo));
+    writeFile(otherRepo, "x.txt", "x\n");
+    commitAll(otherRepo, gitEnvFor(otherRepo));
+
+    let enabled = true;
+    const svc = createCheckpointService({
+      isEnabled: () => enabled,
+      stateDir,
+      env,
+      limits: { maxFileBytes: 512, maxTotalBytes: 700, maxFiles: 4, maxCheckpoints: 3 },
+    });
+
+    // Empty repo captures empty tree cleanly
+    const emptyCap = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-empty",
+      cwd: emptyRepo,
+      promptText: "a".repeat(140),
+    });
+    expect(emptyCap.kind).toBe("captured");
+    if (emptyCap.kind !== "captured") return;
+    expect(sanitizePromptSnippet("a".repeat(140)).endsWith("…")).toBe(true);
+
+    // Invalid OID readBlob fails
+    await expect(svc.readBlob(emptyCap.handle.workspaceHash, "not-a-sha")).rejects.toThrow(/Invalid checkpoint/);
+    await expect(svc.readBlob(emptyCap.handle.workspaceHash, "a".repeat(40))).rejects.toThrow(/git cat-file failed/);
+
+    // Non-existent cwd returns unavailable failure; listCheckpoints on non-Git returns []
+    expect(
+      await svc.captureBeforeTurn({
+        sessionId: sid("s-1"),
+        turnId: "t-missing-dir",
+        cwd: path.join(nonGit, "nope"),
+        promptText: "missing",
+      }),
+    ).toMatchObject({ kind: "failed", warning: expect.stringMatching(/unavailable/i) });
+    expect(await svc.listCheckpoints(nonGit)).toEqual([]);
+
+    // Double unpin and waiting on checkout restore lock
+    const releaseDouble = svc.pinCheckpoint(emptyCap.handle.workspaceHash, emptyCap.handle.checkpointId);
+    releaseDouble();
+    releaseDouble();
+    let releaseRestoreLock!: () => void;
+    let enteredLock!: () => void;
+    const lockEntered = new Promise<void>((resolve) => {
+      enteredLock = resolve;
+    });
+    const lockP = svc.withCheckoutRestoreLock(emptyCap.handle.workspaceRoot, async () => {
+      enteredLock();
+      await new Promise<void>((resolve) => {
+        releaseRestoreLock = resolve;
+      });
+    });
+    await lockEntered;
+    let waiterDone = false;
+    const waitP = svc.waitForRestoreOnCheckout(emptyRepo).then(() => {
+      waiterDone = true;
+    });
+    await Promise.resolve();
+    expect(waiterDone).toBe(false);
+    releaseRestoreLock();
+    await Promise.all([lockP, waitP]);
+    expect(waiterDone).toBe(true);
+
+    // previewRestore error guards: disabled, not-a-repo, not-found
+    enabled = false;
+    expect(
+      await previewRestore({
+        service: svc,
+        checkpointId: emptyCap.handle.checkpointId,
+        cwd: emptyRepo,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "disabled" });
+    enabled = true;
+
+    expect(
+      await previewRestore({
+        service: svc,
+        checkpointId: emptyCap.handle.checkpointId,
+        cwd: nonGit,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "not-a-repo" });
+
+    expect(
+      await previewRestore({
+        service: svc,
+        checkpointId: "missing-id",
+        cwd: emptyRepo,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "not-found" });
+
+    // Capture with real files, test maxTotalBytes and maxFiles limits
+    writeFile(emptyRepo, "a.txt", "a".repeat(300));
+    writeFile(emptyRepo, "b.txt", "b".repeat(300));
+    writeFile(emptyRepo, "c.txt", "c".repeat(300));
+    expect(
+      await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-big", cwd: emptyRepo, promptText: "big" }),
+    ).toMatchObject({ kind: "failed", warning: expect.stringMatching(/limit/i) });
+
+    writeFile(emptyRepo, "a.txt", "a\n");
+    writeFile(emptyRepo, "b.txt", "b\n");
+    writeFile(emptyRepo, "c.txt", "c\n");
+    writeFile(emptyRepo, "d.txt", "d\n");
+    writeFile(emptyRepo, "e.txt", "e\n");
+    expect(
+      await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-many", cwd: emptyRepo, promptText: "many" }),
+    ).toMatchObject({ kind: "failed", warning: expect.stringMatching(/file checkpoint limit/i) });
+
+    fs.unlinkSync(path.join(emptyRepo, "d.txt"));
+    fs.unlinkSync(path.join(emptyRepo, "e.txt"));
+    writeFile(emptyRepo, "sub/del.txt", "sub-del\n");
+    fs.unlinkSync(path.join(emptyRepo, "c.txt"));
+    commitAll(emptyRepo, env);
+
+    const cap = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-real",
+      cwd: emptyRepo,
+      promptText: "edit real",
+    });
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+
+    // Modify a.txt (diffPathsTruncated), delete sub/del.txt, create new.txt, and make b.txt too-large
+    writeFile(emptyRepo, "a.txt", "a-edited\n");
+    writeFile(emptyRepo, "b.txt", "x".repeat(600));
+    writeFile(emptyRepo, "new.txt", "created\n");
+    fs.unlinkSync(path.join(emptyRepo, "sub/del.txt"));
+
+    await svc.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd: emptyRepo,
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffPathsTruncated: true,
+          diffs: [
+            { path: "truncated.txt", pathTruncated: true, oldText: "", newText: "" },
+            { path: "new.txt", oldText: null, newText: "created\n" },
+          ],
+          diffPaths: ["sub/del.txt"],
+        },
+      ],
+    });
+
+    // Replace sub/ with symlink before preview on POSIX -> unsafe ancestor detected
+    if (isPosix) {
+      fs.rmSync(path.join(emptyRepo, "sub"), { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, path.join(emptyRepo, "sub"));
+    }
+
+    const prev = await previewRestore({
+      service: svc,
+      checkpointId: cap.handle.checkpointId,
+      cwd: emptyRepo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(prev.ok).toBe(true);
+    if (!prev.ok) return;
+
+    expect(prev.preview.files.find((f) => f.path === "a.txt")).toMatchObject({
+      confidence: "ambiguous",
+      preselected: false,
+      reason: "Tool diff paths were truncated",
+    });
+    expect(prev.preview.files.find((f) => f.path === "b.txt")).toMatchObject({
+      confidence: "unsafe",
+      selectable: false,
+    });
+    if (isPosix) {
+      expect(prev.preview.files.find((f) => f.path === "sub/del.txt")).toMatchObject({
+        confidence: "unsafe",
+        selectable: false,
+      });
+      // Restore sub/ back to normal missing so we can test recreate race
+      fs.unlinkSync(path.join(emptyRepo, "sub"));
+    }
+
+    // applyRestore error guards: nothing-selected, checkout-mismatch
+    expect(
+      await applyRestore({
+        service: svc,
+        preview: prev.preview,
+        selectedPaths: [],
+        cwd: emptyRepo,
+        expectedOwnerSessionId: sid("s-1"),
+        currentOwnerSessionId: () => sid("s-1"),
+        sessions: () => [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "nothing-selected" });
+
+    expect(
+      await applyRestore({
+        service: svc,
+        preview: prev.preview,
+        selectedPaths: ["new.txt"],
+        cwd: otherRepo,
+        expectedOwnerSessionId: sid("s-1"),
+        currentOwnerSessionId: () => sid("s-1"),
+        sessions: () => [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "checkout-mismatch" });
+
+    // Delete new.txt after preview -> delete fails because file disappeared
+    fs.unlinkSync(path.join(emptyRepo, "new.txt"));
+    const delFail = await applyRestore({
+      service: svc,
+      preview: prev.preview,
+      selectedPaths: ["new.txt"],
+      cwd: emptyRepo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    expect(delFail).toMatchObject({
+      ok: false,
+      reason: "partial-failure",
+      failed: [{ path: "new.txt", reason: expect.stringMatching(/disappeared/i) }],
+    });
+
+    // Corrupt shadow snapshot ref -> applyRestore rejects with snapshot-missing
+    const repoGitDir = path.join(stateDir, "checkpoints", cap.handle.workspaceHash, "repo.git");
+    execFileSync("git", ["update-ref", "-d", prev.preview.record.refName], {
+      cwd: repoGitDir,
+      env: scrubGitEnv(env),
+    });
+    expect(
+      await applyRestore({
+        service: svc,
+        preview: prev.preview,
+        selectedPaths: ["a.txt"],
+        cwd: emptyRepo,
+        expectedOwnerSessionId: sid("s-1"),
+        currentOwnerSessionId: () => sid("s-1"),
+        sessions: () => [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "snapshot-missing" });
+    expect(
+      await previewRestore({
+        service: svc,
+        checkpointId: cap.handle.checkpointId,
+        cwd: emptyRepo,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "snapshot-missing" });
+    prev.preview.dispose();
+
+    // Additional edge cases: recreate race (file appeared), hardlink rejection, nested repo ancestor, symlink ancestor, malformed metadata, win32 path normalization
+    const repo2 = makeTempDir("sgy-cp-edge2-");
+    const env2 = gitEnvFor(repo2);
+    initRepo(repo2, env2);
+    writeFile(repo2, "dir/gone.txt", "before-gone\n");
+    writeFile(repo2, "hard.txt", "before-hard\n");
+    writeFile(repo2, "nest/a.txt", "before-nest\n");
+    writeFile(repo2, "linkdir/a.txt", "before-linkdir\n");
+    commitAll(repo2, env2);
+
+    const svc2 = createCheckpointService({ isEnabled: () => true, stateDir, env: env2 });
+    const cap2 = await svc2.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-edge2",
+      cwd: repo2,
+      promptText: "edge2",
+    });
+    expect(cap2.kind).toBe("captured");
+    if (cap2.kind !== "captured") return;
+
+    fs.unlinkSync(path.join(repo2, "dir/gone.txt"));
+    writeFile(repo2, "hard.txt", "after-hard\n");
+    writeFile(repo2, "nest/a.txt", "after-nest\n");
+    writeFile(repo2, "linkdir/a.txt", "after-linkdir\n");
+    await svc2.recordPostTurnEvidence({
+      handle: cap2.handle,
+      cwd: repo2,
+      toolCalls: [
+        {
+          toolCallId: "tc-local",
+          name: "shell",
+          title: "Local",
+          kind: "execute",
+          status: "completed",
+          locations: [],
+          local: true,
+        },
+        {
+          toolCallId: "tc-edge2",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffPaths: ["dir/gone.txt", "hard.txt", "nest/a.txt", "linkdir/a.txt", "../outside-ignored.txt"],
+        },
+      ],
+    });
+
+    const p2 = await previewRestore({
+      service: svc2,
+      checkpointId: cap2.handle.checkpointId,
+      cwd: repo2,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env: env2,
+    });
+    expect(p2.ok).toBe(true);
+    if (!p2.ok) return;
+
+    // Introduce races AFTER preview:
+    // 1. dir/gone.txt reappears
+    writeFile(repo2, "dir/gone.txt", "raced-in\n");
+    // 2. hard.txt gets a hardlink (POSIX)
+    if (isPosix) fs.linkSync(path.join(repo2, "hard.txt"), path.join(repo2, "hard-alias.txt"));
+    // 3. nest/ becomes a nested repo
+    fs.mkdirSync(path.join(repo2, "nest/.git"), { recursive: true });
+    // 4. linkdir/ becomes a symlink (POSIX)
+    if (isPosix) {
+      fs.rmSync(path.join(repo2, "linkdir"), { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, path.join(repo2, "linkdir"));
+    }
+
+    const r2 = await applyRestore({
+      service: svc2,
+      preview: p2.preview,
+      selectedPaths: ["dir/gone.txt", "dir/gone.txt", "hard.txt", "nest/a.txt", "linkdir/a.txt"],
+      cwd: repo2,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env: env2,
+    });
+    expect(r2.ok).toBe(false);
+    expect(r2.failed.map((f) => f.path)).toContain("dir/gone.txt");
+    expect(r2.failed.map((f) => f.path)).toContain("nest/a.txt");
+    if (isPosix) {
+      expect(r2.failed.map((f) => f.path)).toContain("hard.txt");
+      expect(r2.failed.map((f) => f.path)).toContain("linkdir/a.txt");
+    }
+
+    // Mid-apply ownership change
+    let calls = 0;
+    const midAbort = await applyRestore({
+      service: svc2,
+      preview: p2.preview,
+      selectedPaths: ["dir/gone.txt"],
+      cwd: repo2,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      isCurrent: () => ++calls < 3,
+      sessions: () => [],
+      env: env2,
+    });
+    expect(midAbort).toMatchObject({ ok: false, reason: "partial-failure" });
+    p2.preview.dispose();
+
+    // Parser rejection on malformed JSON, tracked symlink exclusion, and win32 path normalization
+    expect(parseCheckpointSummary(null)).toBeNull();
+    expect(parseCheckpointSummary({ id: "x" })).toBeNull();
+    expect(parseCheckpointRecord({ id: "x" })).toBeNull();
+    expect(
+      parseCheckpointRecord({
+        id: "cp-1",
+        workspaceRoot: repo2,
+        workspaceHash: cap2.handle.workspaceHash,
+        sessionId: "s-1",
+        turnId: "t-1",
+        createdAt: 1,
+        lastAccessedAt: 1,
+        promptSnippet: "hi",
+        treeOid: "a".repeat(40),
+        refName: "refs/sgy/checkpoints/cp-1",
+        fileCount: 1,
+        totalBytes: 1,
+        files: { "a.txt": { path: "wrong.txt" } },
+      }),
+    ).toBeNull();
+    expect(
+      parseCheckpointRecord({
+        id: "cp-1",
+        workspaceRoot: repo2,
+        workspaceHash: cap2.handle.workspaceHash,
+        sessionId: "s-1",
+        turnId: "t-1",
+        createdAt: 1,
+        lastAccessedAt: 1,
+        promptSnippet: "hi",
+        treeOid: "a".repeat(40),
+        refName: "refs/sgy/checkpoints/cp-1",
+        fileCount: 0,
+        totalBytes: 0,
+        files: {},
+        postTurn: { recordedAt: 2, files: { "../bad": { existed: true }, "ok.txt": "bad" } },
+      }),
+    ).not.toBeNull();
+    expect(isSafeRelativeCheckpointPath("/abs/path")).toBe(false);
+    expect(isSafeRelativeCheckpointPath("C:/abs")).toBe(false);
+    if (isPosix) {
+      const symRepo = makeTempDir("sgy-cp-tracked-sym-");
+      const symEnv = gitEnvFor(symRepo);
+      initRepo(symRepo, symEnv);
+      writeFile(symRepo, "real.txt", "real\n");
+      fs.symlinkSync("real.txt", path.join(symRepo, "tracked-link.txt"));
+      commitAll(symRepo, symEnv);
+      const symCap = await svc2.captureBeforeTurn({
+        sessionId: sid("s-1"),
+        turnId: "t-sym",
+        cwd: symRepo,
+        promptText: "tracked symlink",
+      });
+      expect(symCap.kind).toBe("captured");
+      if (symCap.kind === "captured") {
+        const symRec = await svc2.loadCheckpoint(symCap.handle.workspaceHash, symCap.handle.checkpointId);
+        expect(symRec?.files["real.txt"]).toBeDefined();
+        expect(symRec?.files["tracked-link.txt"]).toBeUndefined();
+      }
+    }
+    expect(withPlatform("win32", () => hashWorkspaceRoot("C:\\Repo\\A"))).toBe(
+      withPlatform("win32", () => hashWorkspaceRoot("c:\\repo\\a")),
+    );
+    await svc2.waitForRestoreOnCheckout(repo2);
+    expect(await svc2.loadCheckpoint(cap2.handle.workspaceHash, "missing")).toBeNull();
   });
 });

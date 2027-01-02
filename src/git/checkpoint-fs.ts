@@ -139,7 +139,47 @@ function isInsideDir(candidate: string, dir: string): boolean {
 
 export async function ensurePrivateDir(dir: string): Promise<void> {
   await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") await fs.promises.chmod(dir, 0o700).catch(() => {});
+  if (process.platform !== "win32") {
+    try {
+      await fs.promises.chmod(dir, 0o700);
+    } catch {}
+  }
+}
+
+export type AncestorStatus = "clean" | "missing" | "unsafe";
+
+export async function checkAncestorsStatus(
+  worktreeRoot: string,
+  relPath: string,
+  cache: Map<string, AncestorStatus>,
+): Promise<AncestorStatus> {
+  const parts = relPath.split("/");
+  let current = "";
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    current = current ? `${current}/${parts[i]!}` : parts[i]!;
+    const cached = cache.get(current);
+    if (cached !== undefined) {
+      if (cached !== "clean") return cached;
+      continue;
+    }
+    const abs = path.join(worktreeRoot, ...current.split("/"));
+    try {
+      const st = await fs.promises.lstat(abs);
+      let hasNestedGit = false;
+      try {
+        await fs.promises.lstat(path.join(abs, ".git"));
+        hasNestedGit = true;
+      } catch {}
+      const status: AncestorStatus = st.isDirectory() && !st.isSymbolicLink() && !hasNestedGit ? "clean" : "unsafe";
+      cache.set(current, status);
+      if (status !== "clean") return status;
+    } catch (error) {
+      const status: AncestorStatus = (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unsafe";
+      cache.set(current, status);
+      return status;
+    }
+  }
+  return "clean";
 }
 
 export async function checkAncestorsClean(
@@ -147,28 +187,11 @@ export async function checkAncestorsClean(
   relPath: string,
   cache: Map<string, boolean>,
 ): Promise<boolean> {
-  const parts = relPath.split("/");
-  let current = "";
-  for (let i = 0; i < parts.length - 1; i += 1) {
-    current = current ? `${current}/${parts[i]!}` : parts[i]!;
-    const cached = cache.get(current);
-    if (cached !== undefined) {
-      if (!cached) return false;
-      continue;
-    }
-    const abs = path.join(worktreeRoot, ...current.split("/"));
-    try {
-      const st = await fs.promises.lstat(abs);
-      const hasNestedGit = (await fs.promises.lstat(path.join(abs, ".git")).catch(() => null)) !== null;
-      const ok = st.isDirectory() && !st.isSymbolicLink() && !hasNestedGit;
-      cache.set(current, ok);
-      if (!ok) return false;
-    } catch {
-      cache.set(current, false);
-      return false;
-    }
-  }
-  return true;
+  const statusCache = new Map<string, AncestorStatus>();
+  for (const [k, v] of cache) statusCache.set(k, v ? "clean" : "unsafe");
+  const status = await checkAncestorsStatus(worktreeRoot, relPath, statusCache);
+  for (const [k, v] of statusCache) cache.set(k, v === "clean");
+  return status === "clean";
 }
 
 export async function readSafeRegularFile(
@@ -176,11 +199,15 @@ export async function readSafeRegularFile(
   maxFileBytes: number,
   indexMode?: CheckpointFileMode,
 ): Promise<{ bytes: Buffer; mode: CheckpointFileMode; sha256: string } | "skip" | "too-large"> {
-  const lstat = await fs.promises.lstat(fullPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+  let lstat: fs.Stats;
+  try {
+    lstat = await fs.promises.lstat(fullPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return "skip";
     throw error;
-  });
-  if (!lstat || !lstat.isFile() || lstat.isSymbolicLink()) return "skip";
+  }
+  if (!lstat.isFile() || lstat.isSymbolicLink()) return "skip";
   if (lstat.size > maxFileBytes) return "too-large";
 
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
