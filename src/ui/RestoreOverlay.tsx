@@ -491,7 +491,14 @@ function RestoreInstance({
     );
   }
   if (previewFiles.length === 0) {
-    return frame(<Text dimColor>Working tree already matches this checkpoint.</Text>, confirmBanner);
+    return frame(
+      <Text dimColor>
+        {preview?.incompleteEvidence
+          ? "Incomplete scan. Could not verify the working tree."
+          : "Working tree already matches this checkpoint."}
+      </Text>,
+      confirmBanner,
+    );
   }
 
   const showDiffPane = !compact && bodyRows >= 6 && focusedFile !== null;

@@ -6930,6 +6930,19 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         () => instance.lastFrame() ?? "",
         (f) => f.includes("Working tree already matches this checkpoint"),
       );
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Restore local files") && f.includes("1 changed"),
+      );
+      const scan = vi.spyOn(checkpointService, "enumerateWorkspace").mockResolvedValueOnce(null);
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Incomplete tool evidence"),
+      );
+      expect(instance.lastFrame()).not.toContain("Working tree already matches");
+      scan.mockRestore();
       expect(server.requests.length).toBe(reqCountBeforeRestore);
       expect(server.invariantErrors).toEqual([]);
     });
