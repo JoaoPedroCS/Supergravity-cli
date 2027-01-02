@@ -2959,6 +2959,17 @@ describe("file checkpoints shadow-Git store", () => {
     expect(await service.loadCheckpoint(first.workspaceHash, first.checkpointId)).toBeNull();
   });
 
+  it.runIf(process.platform === "linux")("restores exactly maxFiles without counting its temporary file", async () => {
+    const { cwd, create, preview, apply } = checkpointFixture({ maxFiles: 1 });
+    writeFile(cwd, "dir/f", "old");
+    const handle = await create();
+    writeFile(cwd, "dir/f", "new");
+    const view = await preview(handle.checkpointId);
+    expect(await applyRestore({ ...apply, preview: view, selectedPaths: ["dir/f"] })).toMatchObject({ ok: true });
+    expect(fs.readFileSync(path.join(cwd, "dir/f"), "utf8")).toBe("old");
+    view.dispose();
+  });
+
   it("never turns malformed summaries into eviction paths or trusts a manifest missing a pinned blob", async () => {
     const { cwd, service, options, create } = checkpointFixture({ maxCheckpoints: 1 });
     writeFile(cwd, "keep", "old");

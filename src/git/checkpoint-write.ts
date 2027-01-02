@@ -38,7 +38,7 @@ export async function writeCheckpointFile(
   bytes: Buffer | null,
   maxBytes: number,
   authorize: () => void,
-  refresh: () => Promise<void>,
+  refresh: (temporaryPath: string) => Promise<void>,
 ) {
   if (process.platform !== "linux") throw new Error("Directory-bound restore is unavailable on this platform");
   const flags = fs.constants.O_DIRECTORY | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW;
@@ -90,7 +90,7 @@ export async function writeCheckpointFile(
       await handle.writeFile(bytes);
       validateParent();
       await handle.chmod(item.preEntry!.permissions);
-      await refresh();
+      await refresh(path.posix.join(path.posix.dirname(item.path), path.basename(temp)));
       validateTarget();
       const original = fs.fstatSync(handle.fd);
       const live = fs.lstatSync(temp);

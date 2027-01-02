@@ -122,6 +122,7 @@ export interface CheckpointService {
     timeoutMs?: number,
     includeMissing?: readonly string[],
     signal?: AbortSignal,
+    temporaryPath?: string,
   ): Promise<EnumeratedCandidates | null>;
 }
 
@@ -669,6 +670,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     timeoutMs = limits.timeoutMs,
     includeMissing = [],
     signal,
+    temporaryPath,
   ) => {
     const deadline = Date.now() + timeoutMs;
     const res = await enumerateWorkspaceCandidates(
@@ -678,6 +680,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       () => (signal?.aborted || !options.isEnabled() ? 0 : Math.max(0, deadline - Date.now())),
       includeMissing,
       limits.maxFiles,
+      temporaryPath,
     );
     return res.ok ? res.data : null;
   };

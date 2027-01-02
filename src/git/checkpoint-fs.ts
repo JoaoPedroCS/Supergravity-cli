@@ -257,6 +257,7 @@ export async function enumerateWorkspaceCandidates(
   timeLeft: () => number,
   includeMissing: readonly string[] = [],
   maxFiles = 5000,
+  temporaryPath?: string,
 ): Promise<{ ok: true; data: EnumeratedCandidates } | { ok: false; message: string }> {
   const { env: gitEnv } = await gitEnvForFolder(worktreeRoot, scrubDiscoveryGitEnv(baseEnv), timeLeft());
   const readEnv = { ...gitEnv, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" };
@@ -312,6 +313,7 @@ export async function enumerateWorkspaceCandidates(
   }
 
   for (const relPath of others.stdout.toString("utf8").split("\0")) {
+    if (relPath === temporaryPath) continue;
     if (relPath.endsWith("/")) addOmitted(relPath);
     if (!relPath || excludedTracked.has(relPath) || !isSafeRelativeCheckpointPath(relPath)) continue;
     if (isInsideDir(path.join(worktreeRoot, ...relPath.split("/")), resolvedStateDir)) continue;

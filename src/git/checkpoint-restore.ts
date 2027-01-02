@@ -652,11 +652,17 @@ export async function applyRestore(options: ApplyRestoreOptions): Promise<ApplyR
         const authorize = () => {
           if (!service.isEnabled() || !isStillOwned()) throw new Error("Session or setting changed");
         };
-        const refresh = async () => {
+        const refresh = async (temporaryPath?: string) => {
           authorize();
           const [key, candidates, busy, verified] = await Promise.all([
             service.resolveWorkspaceKey(cwd),
-            service.enumerateWorkspace(preview.workspaceRoot, service.limits.timeoutMs, [item.path]),
+            service.enumerateWorkspace(
+              preview.workspaceRoot,
+              service.limits.timeoutMs,
+              [item.path],
+              undefined,
+              temporaryPath,
+            ),
             findBlockingSessions({
               targetRoot: preview.workspaceRoot,
               sessions: sessions(),
