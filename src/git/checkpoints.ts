@@ -242,7 +242,27 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       victims.push(victim);
       bytes -= victim.totalBytes;
     }
-    return { kept: [summary, ...kept], victims };
+    if (!victims.length) return { kept: [summary, ...kept], victims };
+    const removed = victims.map((item) => readRecord(paths.hash, item.id)?.postTurn);
+    const retained = kept.map((item) => {
+      const evidence = readRecord(paths.hash, item.id)?.postTurn;
+      const overlaps = new Set(item.evictedOverlaps);
+      let incomplete = item.incompleteOverlap;
+      for (const other of removed) {
+        if (other && other.recordedAt < item.createdAt) continue;
+        if (!other || other.incomplete || !evidence) incomplete = true;
+        if (!other || !evidence) continue;
+        for (const name of Object.keys(other.files)) {
+          if (evidence.files[name]) overlaps.add(name);
+        }
+      }
+      return {
+        ...item,
+        ...(overlaps.size ? { evictedOverlaps: [...overlaps] } : {}),
+        ...(incomplete ? { incompleteOverlap: true } : {}),
+      };
+    });
+    return { kept: [summary, ...retained], victims };
   }
 
   const captureBeforeTurn: CheckpointService["captureBeforeTurn"] = async ({

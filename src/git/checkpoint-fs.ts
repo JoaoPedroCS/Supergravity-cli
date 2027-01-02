@@ -56,6 +56,8 @@ export interface CheckpointSummary {
   readonly fileCount: number;
   readonly totalBytes: number;
   readonly changedFileCount?: number;
+  readonly evictedOverlaps?: readonly string[];
+  readonly incompleteOverlap?: boolean;
 }
 
 export interface CheckpointRecord extends CheckpointSummary {
@@ -450,6 +452,9 @@ export function parseCheckpointSummary(raw: unknown): CheckpointSummary | null {
     typeof raw.promptSnippet !== "string" ||
     !isObjectId(raw.treeOid) ||
     raw.refName !== "refs/sgy/checkpoints/" + raw.id ||
+    (raw.evictedOverlaps !== undefined &&
+      (!Array.isArray(raw.evictedOverlaps) ||
+        !raw.evictedOverlaps.every((name) => typeof name === "string" && isSafeRelativeCheckpointPath(name)))) ||
     !isCount(raw.fileCount) ||
     !isCount(raw.totalBytes)
   ) {
@@ -468,6 +473,8 @@ export function parseCheckpointSummary(raw: unknown): CheckpointSummary | null {
     refName: raw.refName,
     fileCount: raw.fileCount,
     totalBytes: raw.totalBytes,
+    ...(raw.evictedOverlaps ? { evictedOverlaps: raw.evictedOverlaps } : {}),
+    ...(raw.incompleteOverlap === true ? { incompleteOverlap: true } : {}),
     ...(typeof raw.changedFileCount === "number" ? { changedFileCount: raw.changedFileCount } : {}),
   };
 }

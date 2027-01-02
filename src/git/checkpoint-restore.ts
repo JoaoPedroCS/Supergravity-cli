@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { isOmitted, isCheckpointId } from "./checkpoint-fs.js";
+import { workspacePaths, withWorkspaceLock } from "./checkpoint-shadow.js";
 import { writeCheckpointFile } from "./checkpoint-write.js";
 import { readCheckout } from "../acp/git-checkout.js";
 import type { SessionId } from "../domain/ids.js";
@@ -226,9 +227,11 @@ async function collectOverlaps(
   record: CheckpointRecord,
   expired: () => boolean,
 ) {
-  const overlapping = new Set<string>();
   const all = await service.listCheckpoints(cwd);
-  let incomplete = false;
+  const current = all.find((item) => item.id === record.id);
+  if (!current || current.treeOid !== record.treeOid) throw new Error("Checkpoint no longer available");
+  const overlapping = new Set(current.evictedOverlaps);
+  let incomplete = current.incompleteOverlap === true;
   for (const item of all) {
     if (item.id === record.id) continue;
     if (expired()) {
@@ -648,8 +651,31 @@ export async function applyRestore(options: ApplyRestoreOptions): Promise<ApplyR
             throw new Error("Checkout, snapshot or file eligibility changed");
           }
         };
-        await refresh();
-        await writeCheckpointFile(preview.workspaceRoot, item, bytes, service.limits.maxFileBytes, authorize, refresh);
+        const deadline = Date.now() + service.limits.timeoutMs;
+        const paths = workspacePaths(service.stateDir, preview.workspaceHash);
+        await withWorkspaceLock(
+          paths,
+          () => deadline - Date.now(),
+          async () => {
+            await refresh();
+            const overlaps = await collectOverlaps(service, cwd, preview.record, () => Date.now() >= deadline);
+            if (
+              Date.now() >= deadline ||
+              (overlaps.incomplete && (item.preselected || !preview.incompleteEvidence)) ||
+              (overlaps.overlapping.has(item.path) && item.confidence !== "overlapping")
+            ) {
+              throw new Error("Turn overlap changed since preview");
+            }
+            await writeCheckpointFile(
+              preview.workspaceRoot,
+              item,
+              bytes,
+              service.limits.maxFileBytes,
+              authorize,
+              refresh,
+            );
+          },
+        );
         restored.push(item.path);
       } catch (error) {
         failed.push({ path: item.path, reason: errorMessage(error) });

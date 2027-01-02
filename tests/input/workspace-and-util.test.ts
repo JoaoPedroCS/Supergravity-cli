@@ -3001,6 +3001,42 @@ describe("file checkpoints shadow-Git store", () => {
     },
   );
 
+  it.runIf(process.platform === "linux").each(["published", "evicted"])(
+    "rejects stale deletion after an overlapping turn is %s",
+    async (phase) => {
+      const { cwd, service, options, create, preview, apply, tool } = checkpointFixture({ maxCheckpoints: 2 });
+      const first = await create();
+      writeFile(cwd, "f", "created");
+      const evidence = { cwd, stopReason: "end_turn" };
+      const edit = (oldText: string | null, newText: string) => ({ ...tool, diffs: [{ path: "f", oldText, newText }] });
+      await service.recordPostTurnEvidence({ ...evidence, handle: first, toolCalls: [edit(null, "created")] });
+      const view = await preview(first.checkpointId);
+      expect(view.files[0]).toMatchObject({ confidence: "proven", preselected: true });
+      const other = await create();
+      writeFile(cwd, "f", "changed");
+      writeFile(cwd, "f", "created");
+      await service.recordPostTurnEvidence({
+        ...evidence,
+        handle: other,
+        toolCalls: [edit("created", "changed"), edit("changed", "created")],
+      });
+      if (phase === "evicted") {
+        const third = await create();
+        await service.recordPostTurnEvidence({ ...evidence, handle: third, toolCalls: [] });
+        expect(await service.loadCheckpoint(other.workspaceHash, other.checkpointId)).toBeNull();
+      }
+      const reopened = await preview(first.checkpointId, createCheckpointService(options));
+      expect(reopened.files[0]).toMatchObject({ confidence: "overlapping", preselected: false });
+      reopened.dispose();
+      expect(await applyRestore({ ...apply, preview: view, selectedPaths: ["f"] })).toMatchObject({
+        ok: false,
+        restored: [],
+      });
+      expect(fs.readFileSync(path.join(cwd, "f"), "utf8")).toBe("created");
+      view.dispose();
+    },
+  );
+
   it("never turns malformed summaries into eviction paths or trusts a manifest missing a pinned blob", async () => {
     const { cwd, service, options, create } = checkpointFixture({ maxCheckpoints: 1 });
     writeFile(cwd, "keep", "old");
