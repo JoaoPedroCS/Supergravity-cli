@@ -96,7 +96,7 @@ export interface CheckpointService {
   readonly limits: Required<CheckpointLimits>;
   isEnabled(): boolean;
   resolveWorkspaceKey(cwd: string): Promise<{ root: string; hash: string } | null>;
-  waitForRestoreOnCheckout(cwd: string): Promise<void>;
+  waitForRestoreOnCheckout(cwd: string, additionalDirectories?: readonly string[]): Promise<void>;
   withCheckoutRestoreLock<T>(canonicalRoot: string, fn: () => Promise<T>): Promise<T>;
   pinCheckpoint(workspaceHash: string, checkpointId: string): () => void;
   captureBeforeTurn(params: {
@@ -136,6 +136,28 @@ const DEFAULT_LIMITS: Required<CheckpointLimits> = {
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+export async function resolveCheckoutMembership(
+  cwd: string,
+  additionalDirectories: readonly string[] = [],
+  lookup: (folder: string) => ReturnType<typeof readCheckout>,
+) {
+  const checkouts = await Promise.all([cwd, ...additionalDirectories].map((folder) => lookup(folder)));
+  return (root: string) => {
+    const target = normalizeRootKey(root);
+    for (const info of checkouts) {
+      if (info.kind === "unavailable") return "unresolved_checkout" as const;
+      if (info.kind === "git") {
+        if (normalizeRootKey(info.toplevel) === target) return "shared_checkout" as const;
+      } else {
+        const rel = path.relative(target, normalizeRootKey(info.cwd));
+        if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+          return "shared_checkout" as const;
+      }
+    }
+    return null;
+  };
+}
+
 export function createCheckpointService(options: CheckpointServiceOptions): CheckpointService {
   const env = options.env ?? process.env;
   const discoveryEnv = scrubDiscoveryGitEnv(env);
@@ -168,15 +190,18 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     return checkout.kind === "git" ? { root: checkout.toplevel, hash: hashWorkspaceRoot(checkout.toplevel) } : null;
   };
 
-  const waitForRestoreOnCheckout = async (cwd: string): Promise<void> => {
+  const waitForRestoreOnCheckout: CheckpointService["waitForRestoreOnCheckout"] = async (
+    cwd,
+    additionalDirectories,
+  ) => {
     if (activeRestores.size === 0) return;
-    const key = await resolveWorkspaceKey(cwd);
-    if (!key) return;
-    const rootKey = normalizeRootKey(key.root);
-    while (activeRestores.has(rootKey)) {
-      try {
-        await activeRestores.get(rootKey);
-      } catch {}
+    const membership = await resolveCheckoutMembership(cwd, additionalDirectories, (folder) =>
+      readCheckout(folder, { env: discoveryEnv, timeoutMs: limits.timeoutMs }),
+    );
+    while (activeRestores.size) {
+      const pending = [...activeRestores].filter(([root]) => membership(root)).map(([, lock]) => lock);
+      if (!pending.length) return;
+      await Promise.all(pending);
     }
   };
 

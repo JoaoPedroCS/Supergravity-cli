@@ -17,6 +17,7 @@ import {
   normalizeRootKey,
   readSafeRegularFile,
   scrubDiscoveryGitEnv,
+  resolveCheckoutMembership,
   type AncestorStatus,
   type CheckpointFileEntry,
   type CheckpointFileMode,
@@ -153,11 +154,6 @@ async function safeRealpath(target: string): Promise<string | null> {
   }
 }
 
-function isSubPath(candidate: string, root: string): boolean {
-  const rel = path.relative(normalizeRootKey(root), normalizeRootKey(candidate));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
 function sessionDisplayLabel(session: SessionState, overrideTitle?: string): string {
   const { text } = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
@@ -179,7 +175,6 @@ export async function findBlockingSessions(params: {
   const busy = sessions.filter((s) => isSessionBusy(s.status));
   if (busy.length === 0) return [];
 
-  const targetKey = normalizeRootKey(targetRoot);
   const discoveryEnv = scrubDiscoveryGitEnv(env);
   const cache = new Map<string, ReturnType<typeof readCheckout>>();
   const checkFolder = (folder: string) => {
@@ -193,23 +188,8 @@ export async function findBlockingSessions(params: {
 
   const blockers: BlockingSession[] = [];
   for (const session of busy) {
-    const folders = [session.cwd, ...(session.additionalDirectories ?? [])];
-    let reason: BlockingSession["reason"] | null = null;
-    for (const folder of folders) {
-      const info = await checkFolder(folder);
-      if (info.kind === "unavailable") {
-        reason = "unresolved_checkout";
-        break;
-      }
-      if (info.kind === "git" && normalizeRootKey(info.toplevel) === targetKey) {
-        reason = "shared_checkout";
-        break;
-      }
-      if (info.kind === "folder" && isSubPath(info.cwd, targetRoot)) {
-        reason = "shared_checkout";
-        break;
-      }
-    }
+    const membership = await resolveCheckoutMembership(session.cwd, session.additionalDirectories, checkFolder);
+    const reason = membership(targetRoot);
     if (reason) {
       blockers.push({
         sessionId: session.sessionId,

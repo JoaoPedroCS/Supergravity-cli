@@ -377,6 +377,9 @@ export async function sendPromptLifecycle(args: {
   const turnId = sessionSnapshot?.activeTurn?.id ?? "";
   let captureHandle: CheckpointCaptureHandle | null = null;
 
+  const checkPreemption = () => {
+    if (turnToken.preempted) throw new Error("The keepalive was pre-empted by a prompt.");
+  };
   const pingEnded = () => turnToken.hidden && !store.getSession(sessionId)?.activeTurn?.hidden;
   const textBlocks: ContentBlock[] = text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];
   const imageBlocks: ContentBlock[] = images.map((image) => ({
@@ -414,8 +417,8 @@ export async function sendPromptLifecycle(args: {
   };
 
   try {
-    if (!attachments.internalKeepalive && checkpointService && sessionCwd) {
-      const waitPromise = checkpointService.waitForRestoreOnCheckout(sessionCwd).catch(() => {});
+    if (checkpointService && sessionCwd) {
+      const waitPromise = checkpointService.waitForRestoreOnCheckout(sessionCwd, sessionSnapshot.additionalDirectories);
       const waitResult = await Promise.race([
         waitPromise.then(() => "ready" as const),
         closedByCloseSession.then(() => "closed" as const),
@@ -428,10 +431,11 @@ export async function sendPromptLifecycle(args: {
         cancelPermissions(sessionId);
         releaseActiveTurn();
         store.completeTurn(sessionId, "cancelled");
+        checkPreemption();
         return;
       }
 
-      if (checkpointService.isEnabled()) {
+      if (!attachments.internalKeepalive && checkpointService.isEnabled()) {
         const capturePromise = checkpointService
           .captureBeforeTurn({
             sessionId,
@@ -536,8 +540,7 @@ export async function sendPromptLifecycle(args: {
   } finally {
     releaseActiveTurn();
   }
-  // A pre-empted keepalive is not a successful one: the reaper must not count it as activity.
-  if (turnToken.preempted) throw new Error("The keepalive was pre-empted by a prompt.");
+  checkPreemption();
 }
 
 /**

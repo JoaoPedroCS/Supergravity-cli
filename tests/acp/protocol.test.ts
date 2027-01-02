@@ -14468,7 +14468,7 @@ describe("AcpClient pre-turn file checkpoints", () => {
     const stateDir = mkTmp("sgy-acp-cp-coord-state-");
     const svc = createCheckpointService({ isEnabled: () => true, stateDir });
 
-    const { server, client } = await createConnectedClient(
+    const { server, client, store } = await createConnectedClient(
       {
         onSessionPrompt(msg, child) {
           const sidVal = String(msg.params?.sessionId);
@@ -14513,9 +14513,12 @@ describe("AcpClient pre-turn file checkpoints", () => {
       expect(record?.postTurn?.toolDiffPaths).toEqual(["app.ts"]);
       expect(record?.postTurn?.files["app.ts"]?.source).toBe("tool_diff");
 
-      // Hold checkout-local restore lock on repoA:
-      // - Turn on repoA waits for lock release
-      // - Turn on repoB proceeds immediately (no global turn lock!)
+      const additional = await client.createSession(absPath(repoB));
+      await client.addDirectory(additional, absPath(repoA));
+      const unresolved = await client.createSession(absPath(repoB));
+      await client.addDirectory(unresolved, absPath(path.join(repoB, "missing")));
+      const ping = await client.createSession(absPath(repoA));
+      const preempted = await client.createSession(absPath(repoA));
       const keyA = await svc.resolveWorkspaceKey(repoA);
       let releaseLock!: () => void;
       let lockAcquired!: () => void;
@@ -14531,19 +14534,30 @@ describe("AcpClient pre-turn file checkpoints", () => {
       await lockReady;
 
       const promptsBefore = server.prompts.length;
-      const pA = client.sendPrompt(sA, "blocked on repoA");
-      await client.sendPrompt(sB, "unblocked on repoB");
-
-      // repoB completed while repoA is still waiting for the checkout-local lock
-      expect(server.prompts.slice(promptsBefore).map((p) => p.prompt[0]?.text)).toEqual(["unblocked on repoB"]);
-
-      releaseLock();
-      await lockPromise;
-      await pA;
-      expect(server.prompts.slice(promptsBefore).map((p) => p.prompt[0]?.text)).toEqual([
-        "unblocked on repoB",
-        "blocked on repoA",
-      ]);
+      const keepalive = client.sendPrompt(preempted, "yield", { internalKeepalive: true });
+      await vi.waitFor(() => expect(store.getSession(preempted)?.activeTurn?.hidden).toBe(true));
+      const waiting = [
+        client.sendPrompt(preempted, "replacement"),
+        client.sendPrompt(sA, "primary"),
+        client.sendPrompt(additional, "additional"),
+        client.sendPrompt(unresolved, "unresolved"),
+        client.sendPrompt(ping, "ping", { internalKeepalive: true }),
+      ];
+      try {
+        await expect(keepalive).rejects.toThrow(/pre-empted/);
+        await client.sendPrompt(sB, "unblocked on repoB");
+        expect(server.prompts.slice(promptsBefore).map((p) => p.prompt[0]?.text)).toEqual(["unblocked on repoB"]);
+      } finally {
+        releaseLock();
+        await Promise.all([lockPromise, ...waiting]);
+      }
+      expect(
+        server.prompts
+          .slice(promptsBefore + 1)
+          .map((p) => p.prompt[0]?.text)
+          .sort(),
+      ).toEqual(["additional", "ping", "primary", "replacement", "unresolved"]);
+      expect(await svc.listCheckpoints(repoA)).toHaveLength(3);
     } finally {
       await client.stop();
     }
