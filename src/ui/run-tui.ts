@@ -232,6 +232,7 @@ export async function runTui(options: RunTuiOptions): Promise<RunTuiResult> {
     ...(engine.startup ? { startup: engine.startup } : {}),
     openSessionsStore: engine.openSessionsStore,
     localHistoryStore: engine.localHistoryStore,
+    checkpointService: engine.checkpointService,
     launchAutoCompact: engine.launchAutoCompact,
     statsStore: engine.statsStore,
     appVersion: engine.appVersion,

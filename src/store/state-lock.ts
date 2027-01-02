@@ -12,6 +12,7 @@ export interface FileLockOptions {
   now?: () => number;
   isPidAlive?: (pid: number) => boolean | undefined;
   creatingGraceMs?: number;
+  acceptLegacyPid?: boolean;
   beforeReclaim?: (targetPath?: string) => void;
 }
 
@@ -27,7 +28,7 @@ export type AcquireLockResult = { status: "acquired"; handle: FileLockHandle } |
 type LockInspection =
   | { kind: "missing" }
   | { kind: "transient" }
-  | { kind: "valid"; pid: number; token: string; isDir: boolean; createdAt?: number }
+  | { kind: "valid"; pid: number; token: string; isDir: boolean; createdAt?: number; legacyPid?: boolean }
   | { kind: "corrupt"; isDir: boolean; fingerprint: string; mtimeMs: number };
 
 type ConcreteLockInspection = Extract<LockInspection, { kind: "valid" | "corrupt" }>;
@@ -173,7 +174,7 @@ function createExclusiveAtomic(targetPath: string, payload: string, pid: number,
   return createExclusiveDirAtomic(targetPath, payload, pid, token);
 }
 
-function inspectLock(lockPath: string): LockInspection {
+function inspectLock(lockPath: string, acceptLegacyPid = false): LockInspection {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(lockPath);
@@ -223,6 +224,15 @@ function inspectLock(lockPath: string): LockInspection {
 
   try {
     const parsed: unknown = JSON.parse(raw);
+    if (acceptLegacyPid && !isDir && typeof parsed === "number" && Number.isSafeInteger(parsed) && parsed > 0) {
+      return {
+        kind: "valid",
+        pid: parsed,
+        token: `legacy-${stat.dev}-${stat.ino}-${stat.mtimeMs}`,
+        isDir,
+        legacyPid: true,
+      };
+    }
     if (
       isRecord(parsed) &&
       typeof parsed.pid === "number" &&
@@ -387,7 +397,7 @@ function reclaimStaleTarget(
   }
 
   try {
-    const current = inspectLock(targetPath);
+    const current = inspectLock(targetPath, expected.kind === "valid" && expected.legacyPid);
     if (!matchesInspection(current, expected)) {
       return false;
     }
@@ -436,7 +446,7 @@ export function tryAcquireFileLock(filePath: string, options: FileLockOptions = 
       return { status: "acquired", handle };
     }
 
-    const inspected = inspectLock(lockPath);
+    const inspected = inspectLock(lockPath, options.acceptLegacyPid);
     if (inspected.kind === "missing") {
       continue;
     }

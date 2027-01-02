@@ -21,7 +21,8 @@ export type Overlay =
       startup?: import("../../engine/launch-session.js").PickerLaunch;
     }
   | { kind: "tool_view"; target: ToolViewTarget }
-  | { kind: "diff"; baseRef?: string };
+  | { kind: "diff"; baseRef?: string }
+  | { kind: "restore" };
 
 export type OpenedOverlay = Overlay & { readonly instanceId: number };
 

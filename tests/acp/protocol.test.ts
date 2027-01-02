@@ -23,6 +23,11 @@ import {
 import { scoreRun, STEP5_CASE_IDS } from "../../scripts/lib/delegation-score.js";
 import { absPath, builderSid, plannerSid, sid, slotId, wsRoot } from "../helpers/ids.js";
 import { asPlannerSessionId, requireTaskId } from "../../src/domain/ids.js";
+import {
+  createCheckpointService,
+  type CheckpointCaptureOutcome,
+  type CheckpointService,
+} from "../../src/git/checkpoints.js";
 import { execFileSync, spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -14271,5 +14276,415 @@ describe("delegation scoring and readiness", () => {
     expect(server.invariantErrors).toEqual([]);
     expect(readiness.exitCode).toBe(1);
     expect(readiness.score?.ready).toBe(false);
+  });
+});
+
+describe("AcpClient pre-turn file checkpoints", () => {
+  const dirs: string[] = [];
+  const mkTmp = (prefix: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  function makeRepo(): string {
+    const dir = mkTmp("sgy-acp-cp-repo-");
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, env });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, env });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, env });
+    fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["add", "-A"], { cwd: dir, env });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: dir, env });
+    return dir;
+  }
+
+  it.runIf(isPosix)("attributes tool paths through a workspace alias without following checkout symlinks", async () => {
+    const repo = makeRepo();
+    const alias = path.join(mkTmp("sgy-cp-alias-"), "parent");
+    fs.symlinkSync(path.dirname(repo), alias);
+    const cwd = path.join(alias, path.basename(repo));
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-cp-state-") });
+    const cap = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-1", cwd, promptText: "create" });
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+
+    fs.symlinkSync(".", path.join(repo, "link"));
+    for (const name of ["absolute", "relative", "indirect"]) fs.writeFileSync(path.join(repo, name), "new");
+    await svc.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "edit",
+          name: "edit_file",
+          title: "Create",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [path.join(cwd, "absolute"), "relative", path.join(cwd, "link", "indirect")].map((path) => ({
+            path,
+            oldText: null,
+            newText: "new",
+          })),
+        },
+      ],
+    });
+    const record = await svc.loadCheckpoint(cap.handle.workspaceHash, cap.handle.checkpointId);
+    expect(record?.postTurn?.files.absolute?.source).toBe("tool_diff");
+    expect(record?.postTurn?.files.relative?.source).toBe("tool_diff");
+    expect(record?.postTurn?.files.indirect?.source).toBe("workspace_scan");
+  });
+
+  it.each(["line\n", "line\r\n"])("matches raw tool CRLF bytes against %j before display cleanup", async (disk) => {
+    const repo = makeRepo();
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-cp-crlf-") });
+    const { server, client } = await createConnectedClient(
+      {
+        onSessionPrompt(msg, child) {
+          const file = path.join(repo, "created");
+          fs.writeFileSync(file, disk);
+          child.notify("session/update", {
+            sessionId: msg.params?.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "edit",
+              kind: "edit",
+              title: "Create",
+              status: "completed",
+              content: [{ type: "diff", path: file, oldText: null, newText: "line\r\n" }],
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { checkpointService: svc },
+    );
+    await client.start();
+    try {
+      await client.sendPrompt(await client.createSession(absPath(repo)), "create");
+      const [summary] = await svc.listCheckpoints(repo);
+      const record = await svc.loadCheckpoint(summary!.workspaceHash, summary!.id);
+      expect(record?.postTurn?.files.created?.source).toBe(disk === "line\n" ? "tool_path" : "tool_diff");
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it.each(["capture", "evidence"])("aborts held %s before session/close replies", async (stage) => {
+    const repo = makeRepo();
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-cp-close-") });
+    const held = Promise.withResolvers<() => Promise<void>>();
+    const closing = Promise.withResolvers<() => void>();
+    const { server, client } = await createConnectedClient(
+      {
+        onSessionClose(msg, child) {
+          closing.resolve(() => child.respond(msg.id!, {}));
+        },
+        onSessionPrompt(msg, child) {
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        checkpointService: {
+          ...svc,
+          captureBeforeTurn: (params) => {
+            if (stage !== "capture") return svc.captureBeforeTurn(params);
+            const pending = Promise.withResolvers<CheckpointCaptureOutcome>();
+            held.resolve(async () => pending.resolve(await svc.captureBeforeTurn(params)));
+            return pending.promise;
+          },
+          recordPostTurnEvidence: (params) =>
+            new Promise<void>((resolve) => {
+              held.resolve(async () => resolve(await svc.recordPostTurnEvidence(params)));
+            }),
+        },
+      },
+    );
+    await client.start();
+    try {
+      const id = await client.createSession(absPath(repo));
+      const prompt = client.sendPrompt(id, "close");
+      const release = await held.promise;
+      const close = client.closeSession(id);
+      const reply = await closing.promise;
+      await release();
+      reply();
+      await Promise.all([close, prompt]);
+      const list = await svc.listCheckpoints(repo);
+      expect(server.prompts).toHaveLength(stage === "capture" ? 0 : 1);
+      expect(list).toHaveLength(stage === "capture" ? 0 : 1);
+      if (list[0]) expect((await svc.loadCheckpoint(list[0].workspaceHash, list[0].id))?.postTurn).toBeUndefined();
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("captures before session/prompt, skips internalKeepalive, honors mid-session toggle, and warns non-blockingly on non-Git or failure", async () => {
+    const repo = makeRepo();
+    const nonGit = mkTmp("sgy-acp-cp-nongit-");
+    const stateDir = mkTmp("sgy-acp-cp-state-");
+    let enabled = false;
+    const realSvc = createCheckpointService({ isEnabled: () => enabled, stateDir });
+    const events: string[] = [];
+    const wrappedSvc: CheckpointService = {
+      ...realSvc,
+      captureBeforeTurn: async (params) => {
+        events.push(`capture:${params.sessionId}:${params.promptText}`);
+        return realSvc.captureBeforeTurn(params);
+      },
+    };
+
+    const { server, client, store } = await createConnectedClient(
+      {
+        onSessionPrompt(msg, child) {
+          const text = (msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "";
+          events.push(`prompt:${String(msg.params?.sessionId)}:${text}`);
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { checkpointService: wrappedSvc },
+    );
+    await client.start();
+    try {
+      const sRepo = await client.createSession(absPath(repo));
+      const sNonGit = await client.createSession(absPath(nonGit));
+
+      // Disabled: zero capture, zero directory creation, prompt sent verbatim
+      await client.sendPrompt(sRepo, "disabled turn");
+      expect(fs.existsSync(path.join(stateDir, "checkpoints"))).toBe(false);
+      expect(server.prompts.at(-1)).toEqual({
+        sessionId: sRepo,
+        prompt: [{ type: "text", text: "disabled turn" }],
+      });
+
+      // Toggle on mid-session: capture runs BEFORE session/prompt
+      enabled = true;
+      await client.sendPrompt(sRepo, "captured turn");
+      expect(events.slice(-2)).toEqual([`capture:${sRepo}:captured turn`, `prompt:${sRepo}:captured turn`]);
+      expect(await realSvc.listCheckpoints(repo)).toHaveLength(1);
+      expect(server.prompts.at(-1)).toEqual({
+        sessionId: sRepo,
+        prompt: [{ type: "text", text: "captured turn" }],
+      });
+
+      // Keepalive skips capture completely
+      const countBeforeKeepalive = events.length;
+      await client.sendPrompt(sRepo, "ping", { internalKeepalive: true });
+      expect(events.slice(countBeforeKeepalive)).toEqual([`prompt:${sRepo}:ping`]);
+      expect(await realSvc.listCheckpoints(repo)).toHaveLength(1);
+
+      // Non-Git folder warns locally and still sends prompt once
+      await client.sendPrompt(sNonGit, "in plain folder");
+      expect(
+        store.getSession(sNonGit)?.entries.some((e) => e.role === "system" && /not a Git repository/i.test(e.text)),
+      ).toBe(true);
+      expect(server.prompts.at(-1)).toEqual({
+        sessionId: sNonGit,
+        prompt: [{ type: "text", text: "in plain folder" }],
+      });
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("handles held capture with cancel, close, disconnect, capture failure, parallel turns, and retry", async () => {
+    const repo = makeRepo();
+    const stateDir = mkTmp("sgy-acp-cp-held-state-");
+    const realSvc = createCheckpointService({ isEnabled: () => true, stateDir });
+
+    const heldQueue: Array<{
+      resolve: (outcome: CheckpointCaptureOutcome) => void;
+      signal?: AbortSignal;
+      sessionId: string;
+    }> = [];
+    let mode: "hold" | "throw" | "real" = "hold";
+
+    const controlledSvc: CheckpointService = {
+      ...realSvc,
+      captureBeforeTurn: (params) => {
+        if (mode === "throw") return Promise.reject(new Error("shadow disk full"));
+        if (mode === "real") return realSvc.captureBeforeTurn(params);
+        return new Promise<CheckpointCaptureOutcome>((resolve) => {
+          heldQueue.push({ resolve, signal: params.signal, sessionId: params.sessionId });
+        });
+      },
+    };
+
+    const heldResponses = new Map<string, () => void>();
+    const { server, client, store } = await createConnectedClient(
+      {
+        onSessionPrompt(msg, child) {
+          const sidVal = String(msg.params?.sessionId);
+          if (sidVal === "parallel-hold") {
+            heldResponses.set(sidVal, () => child.respond(msg.id!, { stopReason: "end_turn" }));
+            return;
+          }
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { checkpointService: controlledSvc },
+    );
+    await client.start();
+    try {
+      const s1 = await client.createSession(absPath(repo));
+      const s2 = await client.createSession(absPath(repo));
+
+      // 1. Cancel during held capture -> aborts capture, never sends session/prompt, retry succeeds
+      const pCancel = client.sendPrompt(s1, "cancel me");
+      await vi.waitFor(() => expect(heldQueue).toHaveLength(1));
+      await client.cancelTurn(s1);
+      await pCancel;
+      expect(heldQueue[0]!.signal?.aborted).toBe(true);
+      expect(server.prompts).toHaveLength(0);
+      expect(store.getSession(s1)?.status).toBe("interrupted");
+      heldQueue.shift()!.resolve({ kind: "failed", warning: "late" });
+
+      // Retry after cancel with capture throwing -> warns locally and sends once
+      mode = "throw";
+      await client.sendPrompt(s1, "retry after cancel");
+      expect(server.prompts).toHaveLength(1);
+      expect(server.prompts[0]).toEqual({ sessionId: s1, prompt: [{ type: "text", text: "retry after cancel" }] });
+      expect(store.getSession(s1)?.entries.some((e) => e.role === "system" && /shadow disk full/.test(e.text))).toBe(
+        true,
+      );
+
+      // 2. Parallel turns: held capture on s1 does not block s2
+      mode = "hold";
+      const p1 = client.sendPrompt(s1, "s1 held");
+      await vi.waitFor(() => expect(heldQueue).toHaveLength(1));
+      mode = "real";
+      await client.sendPrompt(s2, "s2 parallel");
+      expect(server.prompts.at(-1)?.sessionId).toBe(s2);
+
+      // Close s1 while capture is still held -> never sends s1 prompt
+      const closeP = client.closeSession(s1);
+      await p1;
+      await closeP;
+      expect(server.prompts.filter((p) => p.sessionId === s1)).toHaveLength(1);
+      heldQueue.shift()!.resolve({ kind: "failed", warning: "late-close" });
+
+      // 3. Disconnect / crash while capture is held -> never sends prompt
+      mode = "hold";
+      const pCrash = client.sendPrompt(s2, "s2 before crash");
+      await vi.waitFor(() => expect(heldQueue).toHaveLength(1));
+      server.children.at(-1)!.crash(1);
+      await pCrash;
+      expect(server.prompts.filter((p) => p.prompt[0]?.text === "s2 before crash")).toHaveLength(0);
+      heldQueue.shift()!.resolve({ kind: "failed", warning: "late-crash" });
+    } finally {
+      for (const finish of heldResponses.values()) finish();
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("records post-turn evidence from live tool updates and coordinates checkout-local restore locking without blocking other checkouts", async () => {
+    const repoA = makeRepo();
+    const repoB = makeRepo();
+    const stateDir = mkTmp("sgy-acp-cp-coord-state-");
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir });
+
+    const { server, client, store } = await createConnectedClient(
+      {
+        onSessionPrompt(msg, child) {
+          const sidVal = String(msg.params?.sessionId);
+          const text = (msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "";
+          if (text === "edit app") {
+            fs.writeFileSync(path.join(repoA, "app.ts"), "export const v = 2;\n", "utf8");
+            child.notify("session/update", {
+              sessionId: sidVal,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-edit-1",
+                title: "Edit app.ts",
+                kind: "edit",
+                status: "completed",
+                content: [
+                  {
+                    type: "diff",
+                    path: path.join(repoA, "app.ts"),
+                    oldText: "export const v = 1;\n",
+                    newText: "export const v = 2;\n",
+                  },
+                ],
+              },
+            });
+          }
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      { checkpointService: svc },
+    );
+    await client.start();
+    try {
+      const sA = await client.createSession(absPath(repoA));
+      const sB = await client.createSession(absPath(repoB));
+
+      // Turn records pre-turn snapshot and post-turn tool diff evidence
+      await client.sendPrompt(sA, "edit app");
+      const list = await svc.listCheckpoints(repoA);
+      expect(list).toHaveLength(1);
+      expect(list[0]!.changedFileCount).toBe(1);
+      const record = await svc.loadCheckpoint(list[0]!.workspaceHash, list[0]!.id);
+      expect(record?.postTurn?.toolDiffPaths).toEqual(["app.ts"]);
+      expect(record?.postTurn?.files["app.ts"]?.source).toBe("tool_diff");
+
+      const additional = await client.createSession(absPath(repoB));
+      await client.addDirectory(additional, absPath(repoA));
+      const unresolved = await client.createSession(absPath(repoB));
+      await client.addDirectory(unresolved, absPath(path.join(repoB, "missing")));
+      const ping = await client.createSession(absPath(repoA));
+      const preempted = await client.createSession(absPath(repoA));
+      const keyA = await svc.resolveWorkspaceKey(repoA);
+      let releaseLock!: () => void;
+      let lockAcquired!: () => void;
+      const lockReady = new Promise<void>((resolve) => {
+        lockAcquired = resolve;
+      });
+      const lockPromise = svc.withCheckoutRestoreLock(keyA!.root, async () => {
+        lockAcquired();
+        await new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        });
+      });
+      await lockReady;
+
+      const promptsBefore = server.prompts.length;
+      const keepalive = client.sendPrompt(preempted, "yield", { internalKeepalive: true });
+      await vi.waitFor(() => expect(store.getSession(preempted)?.activeTurn?.hidden).toBe(true));
+      const waiting = [
+        client.sendPrompt(preempted, "replacement"),
+        client.sendPrompt(sA, "primary"),
+        client.sendPrompt(additional, "additional"),
+        client.sendPrompt(unresolved, "unresolved"),
+        client.sendPrompt(ping, "ping", { internalKeepalive: true }),
+      ];
+      try {
+        await expect(keepalive).rejects.toThrow(/pre-empted/);
+        await client.sendPrompt(sB, "unblocked on repoB");
+        expect(server.prompts.slice(promptsBefore).map((p) => p.prompt[0]?.text)).toEqual(["unblocked on repoB"]);
+      } finally {
+        releaseLock();
+        await Promise.all([lockPromise, ...waiting]);
+      }
+      expect(
+        server.prompts
+          .slice(promptsBefore + 1)
+          .map((p) => p.prompt[0]?.text)
+          .sort(),
+      ).toEqual(["additional", "ping", "primary", "replacement", "unresolved"]);
+      expect(await svc.listCheckpoints(repoA)).toHaveLength(3);
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
   });
 });

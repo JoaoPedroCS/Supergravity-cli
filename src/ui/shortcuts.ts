@@ -285,6 +285,26 @@ export const SHORTCUTS = {
   diffDiscard: { keys: "d", hint: "discard", action: "Confirm discard of unstaged changes against the index" },
   diffReload: { keys: "r", action: "Reload the changes", terms: "diff refresh", hint: "reload" },
   diffClose: { keys: KEYS.esc, action: "Close the changes view", terms: "diff", hint: "close" },
+  restoreSelect: {
+    keys: KEYS.upDown,
+    action: "Move between checkpoints or files",
+    terms: "restore checkpoint",
+    hint: "select",
+  },
+  restoreOpen: {
+    keys: KEYS.enter,
+    action: "Preview checkpoint or confirm restore",
+    terms: "restore checkpoint",
+    hint: "open/apply",
+  },
+  restoreToggle: {
+    keys: KEYS.space,
+    action: "Toggle file inclusion in restore preview",
+    terms: "restore toggle",
+    hint: "toggle",
+  },
+  restoreBack: { keys: KEYS.left, action: "Return to checkpoint list", terms: "restore back", hint: "list" },
+  restoreClose: { keys: KEYS.esc, action: "Close the restore view", terms: "restore close", hint: "close" },
 } as const satisfies Record<string, Shortcut>;
 
 export type ShortcutId = keyof typeof SHORTCUTS;
@@ -378,6 +398,10 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       "diffReload",
       "diffClose",
     ],
+  },
+  {
+    title: "Restore (/restore)",
+    ids: ["restoreSelect", "restoreOpen", "restoreToggle", "restoreBack", "restoreClose"],
   },
 ];
 

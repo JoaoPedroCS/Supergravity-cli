@@ -18,14 +18,17 @@ export interface GitRunOptions {
   timeoutMs: number;
   maxBytes: number;
   input?: string | Buffer;
+  privateFiles?: boolean;
 }
 
 export function runGit(args: readonly string[], options: GitRunOptions): Promise<GitResult> {
   if (options.timeoutMs <= 0) return Promise.resolve({ ok: false, reason: "timeout", stderr: "" });
   return new Promise((resolve) => {
+    const privateFiles = options.privateFiles && process.platform !== "win32";
+    const gitArgs = [...SAFETY_ARGS, ...args];
     const child = execFile(
-      "git",
-      [...SAFETY_ARGS, ...args],
+      privateFiles ? "/bin/sh" : "git",
+      privateFiles ? ["-c", 'umask 077 && exec git "$@"', "git", ...gitArgs] : gitArgs,
       {
         cwd: options.cwd,
         env: options.env,

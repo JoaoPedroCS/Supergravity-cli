@@ -1,4 +1,20 @@
 import { prepareDiffAction, stageFile, unstageFile, discardFile } from "../../src/git/diff-actions.js";
+import {
+  createCheckpointService,
+  hashWorkspaceRoot,
+  isSafeRelativeCheckpointPath,
+  sanitizePromptSnippet,
+  scrubGitEnv,
+} from "../../src/git/checkpoints.js";
+import { parseCheckpointRecord, parseCheckpointSummary } from "../../src/git/checkpoint-fs.js";
+import {
+  applyRestore,
+  findBlockingSessions,
+  formatBlockingSessionsMessage,
+  previewRestore,
+} from "../../src/git/checkpoint-restore.js";
+import { createSessionState } from "../../src/store/session-transitions.js";
+import { absPath, sid } from "../helpers/ids.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -2800,4 +2816,1913 @@ describe("probe workspace and permission target checks", () => {
       reason: "ambiguous_path",
     });
   });
+});
+
+describe("file checkpoints shadow-Git store", () => {
+  const missingTargetError = process.platform === "linux" ? /disappeared/i : /directory-bound restore is unavailable/i;
+  function initRepo(dir: string, env: NodeJS.ProcessEnv): void {
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, env });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, env });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, env });
+  }
+
+  function commitAll(dir: string, env: NodeJS.ProcessEnv, message = "init"): void {
+    execFileSync("git", ["add", "-A"], { cwd: dir, env });
+    execFileSync("git", ["commit", "-m", message], { cwd: dir, env });
+  }
+
+  function checkpointFixture(limits = {}, inTree = false) {
+    const cwd = makeTempDir("sgy-cp-guard-");
+    const env = gitEnvFor(cwd);
+    initRepo(cwd, env);
+    const stateDir = inTree ? path.join(cwd, ".state") : makeTempDir("sgy-cp-state-");
+    let enabled = true;
+    const options = { stateDir, env, isEnabled: () => enabled, limits };
+    const service = createCheckpointService(options);
+    const sessionId = sid("owner");
+    const capture = (svc = service, signal?: AbortSignal) =>
+      svc.captureBeforeTurn({ cwd, sessionId, turnId: "turn", promptText: "edit", signal });
+    const create = async () => {
+      const cap = await capture();
+      if (cap.kind !== "captured") throw new Error(JSON.stringify(cap));
+      return cap.handle;
+    };
+    const preview = async (checkpointId: string, svc = service) => {
+      const result = await previewRestore({
+        service: svc,
+        checkpointId,
+        cwd,
+        ownerSessionId: sessionId,
+        sessions: [],
+        env,
+      });
+      if (!result.ok) throw new Error(result.message);
+      return result.preview;
+    };
+    const apply = {
+      cwd,
+      service,
+      expectedOwnerSessionId: sessionId,
+      currentOwnerSessionId: () => sessionId,
+      sessions: () => [],
+      env,
+    };
+    const tool = {
+      toolCallId: "tool",
+      name: "edit",
+      title: "Edit",
+      kind: "edit",
+      status: "completed",
+    } as const;
+    return {
+      cwd,
+      service,
+      options,
+      capture,
+      create,
+      preview,
+      apply,
+      tool: { ...tool, locations: [] },
+      disable: () => {
+        enabled = false;
+      },
+    };
+  }
+
+  it.runIf(isPosix)("accepts an aliased state ancestor but rejects redirected checkpoint directories", async () => {
+    const { options, capture, cwd, tool, preview } = checkpointFixture();
+    const alias = path.join(makeTempDir("sgy-alias-"), "var");
+    fs.symlinkSync(options.stateDir, alias);
+    const stateDir = path.join(alias, "nested", "state");
+    const service = createCheckpointService({ ...options, stateDir });
+    const cap = await capture(service);
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+    const repoAlias = path.join(path.dirname(alias), "repo");
+    fs.symlinkSync(cwd, repoAlias);
+    writeFile(cwd, "added", "new");
+    await service.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd: repoAlias,
+      stopReason: "end_turn",
+      toolCalls: [{ ...tool, diffs: [{ path: "added", oldText: null, newText: "new" }] }],
+    });
+    const result = await preview(cap.handle.checkpointId, service);
+    expect(result.files).toMatchObject([{ path: "added", preselected: true }]);
+    result.dispose();
+    const base = path.join(stateDir, "checkpoints");
+    fs.renameSync(base, base + ".orig");
+    fs.symlinkSync(base + ".orig", base);
+    expect((await capture(service)).kind).toBe("failed");
+  });
+
+  it.each(["disable", "retention"])(
+    "removes unpublished Git objects after %s without pruning live refs",
+    async (cause) => {
+      const { cwd, service, create, capture, options, disable } = checkpointFixture({ maxCheckpoints: 1 });
+      writeFile(cwd, "f", "keep");
+      const first = await create();
+      const record = await service.loadCheckpoint(first.workspaceHash, first.checkpointId);
+      const release = service.pinCheckpoint(first.workspaceHash, first.checkpointId);
+      writeFile(cwd, "f", "discard");
+      const oid = execFileSync("git", ["hash-object", "f"], { cwd, env: options.env, encoding: "utf8" }).trim();
+      const commands = await import("../../src/git/git-command.js");
+      const run = commands.runGit;
+      const spy = vi.spyOn(commands, "runGit").mockImplementation(async (args, opts) => {
+        const result = await run(args, opts);
+        if (cause === "disable" && args.includes("fast-import")) disable();
+        return result;
+      });
+      try {
+        expect((await capture()).kind).toBe("failed");
+        expect(await service.verifyShadowSnapshot(record!)).toBe(true);
+        expect((await service.readBlob(first.workspaceHash, record!.files.f!.oid)).toString()).toBe("keep");
+        await expect(service.readBlob(first.workspaceHash, oid)).rejects.toThrow(/cat-file/);
+      } finally {
+        release();
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(isPosix)("keeps shadow Git private under a group-writable umask", async () => {
+    const { cwd, create, options } = checkpointFixture({ maxCheckpoints: 1 });
+    writeFile(cwd, "f", "one");
+    const old = process.umask(0o002);
+    try {
+      await create();
+      writeFile(cwd, "f", "two");
+      const handle = await create();
+      const repo = path.join(options.stateDir, "checkpoints", handle.workspaceHash, "repo.git");
+      for (const entry of fs.readdirSync(repo, { recursive: true, withFileTypes: true })) {
+        expect(fs.statSync(path.join(entry.parentPath, entry.name)).mode & 0o077).toBe(0);
+      }
+    } finally {
+      process.umask(old);
+    }
+  });
+
+  it.each(["lock", "pin"])("recovers a dead checkpoint %s owner and protects live owners", async (kind) => {
+    const { cwd, create, options, capture, service } = checkpointFixture({ maxCheckpoints: 1, timeoutMs: 1200 });
+    writeFile(cwd, "f", "one");
+    const first = await create();
+    const root = path.join(options.stateDir, "checkpoints", first.workspaceHash);
+    const ownerFile = (pid: number) =>
+      kind === "lock"
+        ? path.join(root, "write.lock")
+        : path.join(root, "meta", first.checkpointId + ".json." + pid + ".abandoned.pin");
+    const mark = (pid: number) => {
+      fs.writeFileSync(ownerFile(pid), String(pid), { mode: 0o600 });
+      fs.utimesSync(ownerFile(pid), 1, 1);
+    };
+    mark(process.pid);
+    expect((await capture()).kind).toBe("failed");
+    expect(fs.existsSync(ownerFile(process.pid))).toBe(true);
+    fs.unlinkSync(ownerFile(process.pid));
+    const dead = Number(execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }));
+    mark(dead);
+    await create();
+    expect(fs.existsSync(ownerFile(dead))).toBe(false);
+    expect(await service.loadCheckpoint(first.workspaceHash, first.checkpointId)).toBeNull();
+  });
+
+  it.runIf(process.platform === "linux")("restores exactly maxFiles without counting its temporary file", async () => {
+    const { cwd, create, preview, apply } = checkpointFixture({ maxFiles: 1 });
+    writeFile(cwd, "dir/f", "old");
+    const handle = await create();
+    writeFile(cwd, "dir/f", "new");
+    const view = await preview(handle.checkpointId);
+    expect(await applyRestore({ ...apply, preview: view, selectedPaths: ["dir/f"] })).toMatchObject({ ok: true });
+    expect(fs.readFileSync(path.join(cwd, "dir/f"), "utf8")).toBe("old");
+    view.dispose();
+  });
+
+  it.runIf(process.platform === "linux")(
+    "never captures external bytes after a validated ancestor is swapped",
+    async () => {
+      const { cwd, service, create } = checkpointFixture();
+      const external = makeTempDir("sgy-outside-");
+      writeFile(cwd, "dir/a", "first");
+      writeFile(cwd, "dir/b", "second");
+      writeFile(external, "b", "external");
+      const open = fs.promises.open;
+      let swapped = false;
+      const spy = vi.spyOn(fs.promises, "open").mockImplementation(async (name, ...args) => {
+        const file = await open(name, ...args);
+        if (!swapped && path.basename(String(name)) === "a") {
+          swapped = true;
+          fs.renameSync(path.join(cwd, "dir"), path.join(cwd, "original"));
+          fs.symlinkSync(external, path.join(cwd, "dir"));
+        }
+        return file;
+      });
+      try {
+        const handle = await create();
+        expect(swapped).toBe(true);
+        const record = await service.loadCheckpoint(handle.workspaceHash, handle.checkpointId);
+        expect(record?.omitted).toContain("dir/b");
+        expect(record?.files["dir/b"]).toBeUndefined();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["published", "evicted"])(
+    "rejects stale deletion after an overlapping turn is %s",
+    async (phase) => {
+      const { cwd, service, options, create, preview, apply, tool } = checkpointFixture({ maxCheckpoints: 2 });
+      const first = await create();
+      writeFile(cwd, "f", "created");
+      const evidence = { cwd, stopReason: "end_turn" };
+      const edit = (oldText: string | null, newText: string) => ({ ...tool, diffs: [{ path: "f", oldText, newText }] });
+      await service.recordPostTurnEvidence({ ...evidence, handle: first, toolCalls: [edit(null, "created")] });
+      const view = await preview(first.checkpointId);
+      expect(view.files[0]).toMatchObject({ confidence: "proven", preselected: true });
+      const other = await create();
+      writeFile(cwd, "f", "changed");
+      writeFile(cwd, "f", "created");
+      await service.recordPostTurnEvidence({
+        ...evidence,
+        handle: other,
+        toolCalls: [edit("created", "changed"), edit("changed", "created")],
+      });
+      if (phase === "evicted") {
+        const third = await create();
+        await service.recordPostTurnEvidence({ ...evidence, handle: third, toolCalls: [] });
+        expect(await service.loadCheckpoint(other.workspaceHash, other.checkpointId)).toBeNull();
+      }
+      const reopened = await preview(first.checkpointId, createCheckpointService(options));
+      expect(reopened.files[0]).toMatchObject({ confidence: "overlapping", preselected: false });
+      reopened.dispose();
+      expect(await applyRestore({ ...apply, preview: view, selectedPaths: ["f"] })).toMatchObject({
+        ok: false,
+        restored: [],
+      });
+      expect(fs.readFileSync(path.join(cwd, "f"), "utf8")).toBe("created");
+      view.dispose();
+    },
+  );
+
+  it("never turns malformed summaries into eviction paths or trusts a manifest missing a pinned blob", async () => {
+    const { cwd, service, options, create } = checkpointFixture({ maxCheckpoints: 1 });
+    writeFile(cwd, "keep", "old");
+    const handle = await create();
+    const dir = path.join(options.stateDir, "checkpoints", handle.workspaceHash);
+    const index = path.join(dir, "index.json");
+    const summary = (await service.listCheckpoints(cwd))[0]!;
+    const victim = path.join(options.stateDir, "victim.json");
+    fs.writeFileSync(victim, "private");
+    fs.writeFileSync(
+      index,
+      JSON.stringify({ checkpoints: [{ ...summary, id: "../../../victim", lastAccessedAt: 0 }, summary] }),
+    );
+    const next = await create();
+    expect(fs.readFileSync(victim, "utf8")).toBe("private");
+    const record = (await service.loadCheckpoint(next.workspaceHash, next.checkpointId))!;
+    for (const patch of [{ treeOid: "--help" }, { refName: "HEAD" }, { workspaceHash: "../bad" }, { id: "../bad" }]) {
+      expect(parseCheckpointSummary({ ...record, ...patch })).toBeNull();
+      expect(await service.verifyShadowSnapshot({ ...record, ...patch })).toBe(false);
+    }
+    expect(await service.verifyShadowSnapshot({ ...record, files: {}, fileCount: 0, totalBytes: 0 })).toBe(false);
+    expect(await service.loadCheckpoint("../bad", next.checkpointId)).toBeNull();
+    await expect(service.readBlob("../bad", record.files.keep!.oid)).rejects.toThrow();
+  });
+
+  it.runIf(isPosix)(
+    "rejects redirected, unmarked and reconfigured shadow repositories and disables installed hooks",
+    async () => {
+      const { cwd, service, options, create, capture } = checkpointFixture({ maxCheckpoints: 1 });
+      writeFile(cwd, "keep", "old");
+      const first = await create();
+      const record = (await service.loadCheckpoint(first.workspaceHash, first.checkpointId))!;
+      const dir = path.join(options.stateDir, "checkpoints", first.workspaceHash, "repo.git");
+      const marker = path.join(cwd, "hook-ran");
+      writeFile(dir, "hooks/reference-transaction", `#!/bin/sh\ntouch "${marker}"\n`);
+      fs.chmodSync(path.join(dir, "hooks/reference-transaction"), 0o755);
+      await create();
+      expect(fs.existsSync(marker)).toBe(false);
+      fs.renameSync(dir, dir + ".orig");
+      fs.symlinkSync(path.join(cwd, ".git"), dir);
+      expect((await capture()).kind).toBe("failed");
+      expect(await service.verifyShadowSnapshot(record)).toBe(false);
+      await expect(service.readBlob(first.workspaceHash, record.files.keep!.oid)).rejects.toThrow();
+      expect(execFileSync("git", ["for-each-ref"], { cwd, env: options.env, encoding: "utf8" })).toBe("");
+      fs.unlinkSync(dir);
+      execFileSync("git", ["init", "--bare", "-b", "main", dir], { env: options.env });
+      expect((await capture()).kind).toBe("failed");
+      fs.rmSync(dir, { recursive: true });
+      fs.renameSync(dir + ".orig", dir);
+      writeFile(dir, "commondir", path.join(cwd, ".git") + "\n");
+      expect((await capture()).kind).toBe("failed");
+      fs.unlinkSync(path.join(dir, "commondir"));
+      fs.appendFileSync(path.join(dir, "config"), "\n[core]\n bare = false\n");
+      expect((await capture()).kind).toBe("failed");
+    },
+  );
+
+  it.each(["disable", "abort"])("rolls back a pending update-ref on %s", async (action) => {
+    const { cwd, service, capture, options, disable } = checkpointFixture();
+    const commands = await import("../../src/git/git-command.js");
+    const run = commands.runGit;
+    const controller = new AbortController();
+    const spy = vi.spyOn(commands, "runGit").mockImplementation(async (args, opts) => {
+      const result = await run(args, opts);
+      if (args.includes("update-ref") && !args.includes("-d")) {
+        if (action === "disable") disable();
+        else controller.abort();
+      }
+      return result;
+    });
+    try {
+      expect((await capture(service, controller.signal)).kind).not.toBe("captured");
+      const root = path.join(options.stateDir, "checkpoints", hashWorkspaceRoot(fs.realpathSync.native(cwd)));
+      expect(fs.readdirSync(path.join(root, "meta"))).toEqual([]);
+      expect(
+        execFileSync("git", ["for-each-ref"], {
+          cwd: path.join(root, "repo.git"),
+          env: scrubGitEnv(options.env),
+          encoding: "utf8",
+        }),
+      ).toBe("");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("coordinates LRU touches, simultaneous publications and pins across services", async () => {
+    const { cwd, service, capture, create, options, preview } = checkpointFixture({ maxCheckpoints: 3 });
+    writeFile(cwd, "file", "old");
+    const peer = createCheckpointService(options);
+    const first = await create();
+    const results = await Promise.all([capture(), capture(peer)]);
+    expect(results.map((x) => x.kind)).toEqual(["captured", "captured"]);
+    expect(await service.listCheckpoints(cwd)).toHaveLength(3);
+    (await preview(first.checkpointId)).dispose();
+    await create();
+    expect((await peer.listCheckpoints(cwd)).map((x) => x.id)).toContain(first.checkpointId);
+    const release = service.pinCheckpoint(first.workspaceHash, first.checkpointId);
+    const tiny = createCheckpointService({ ...options, limits: { maxCheckpoints: 1 } });
+    expect((await capture(tiny)).kind).toBe("failed");
+    release();
+    expect(await service.loadCheckpoint(first.workspaceHash, first.checkpointId)).not.toBeNull();
+  });
+
+  it.each(["failed", "wrong new", "wrong old", "precomputed", "cancelled", "truncated", "overlap", "path only"])(
+    "withholds proof for %s",
+    async (reason) => {
+      const { cwd, service, create, preview, tool } = checkpointFixture();
+      writeFile(cwd, "file", "old");
+      const first = await create();
+      const handle = reason === "overlap" ? await create() : first;
+      writeFile(cwd, "file", "new");
+      const diff = {
+        path: "file",
+        oldText: reason === "wrong old" ? "different" : "old",
+        newText: reason === "wrong new" ? "different" : "new",
+        ...(reason === "precomputed" ? { precomputed: { added: 1, removed: 1, ops: [] } } : {}),
+      };
+      const call = {
+        ...tool,
+        diffPaths: ["file"],
+        diffs: reason === "path only" ? [] : [diff],
+        ...(reason === "failed" ? { status: "failed" as const } : {}),
+        ...(reason === "truncated" ? { diffPathsTruncated: true as const } : {}),
+      };
+      const evidence = { cwd, stopReason: reason === "cancelled" ? "cancelled" : "end_turn", toolCalls: [call] };
+      await service.recordPostTurnEvidence({ ...evidence, handle });
+      if (reason === "overlap") await service.recordPostTurnEvidence({ ...evidence, handle: first });
+      const result = await preview(handle.checkpointId);
+      expect(result.files[0]?.preselected).toBe(false);
+      result.dispose();
+    },
+  );
+
+  it("excludes ignored, private, omitted and unrelated files even when tools name them", async () => {
+    const { cwd, service, create, preview, tool } = checkpointFixture({}, true);
+    writeFile(cwd, ".gitignore", "ignored\nomitted\n");
+    writeFile(cwd, "omitted", "private");
+    const handle = await create();
+    writeFile(cwd, ".gitignore", "ignored\n");
+    const names = ["ignored", "omitted", ".state/private", ".sgy/worktrees/x/file", "nested/file"];
+    for (const name of names) writeFile(cwd, name, "new");
+    initRepo(path.join(cwd, "nested"), gitEnvFor(path.join(cwd, "nested")));
+    await service.recordPostTurnEvidence({
+      cwd,
+      handle,
+      stopReason: "end_turn",
+      toolCalls: [{ ...tool, diffs: names.map((path) => ({ path, oldText: null, newText: "new" })) }],
+    });
+    writeFile(cwd, "later", "new");
+    const result = await preview(handle.checkpointId);
+    expect(result.files.filter((f) => f.effect === "delete" && f.selectable)).toEqual([]);
+    expect(Object.keys(result.record.postTurn!.files)).toEqual([".gitignore"]);
+    result.dispose();
+  });
+
+  it.each(["file count", "bytes"])("marks incomplete scans at the %s budget", async (reason) => {
+    const { service, cwd, create, preview, tool } = checkpointFixture({ maxFiles: 2, maxTotalBytes: 6 });
+    writeFile(cwd, "a", "a");
+    const handle = await create();
+    writeFile(cwd, "a", "b");
+    writeFile(cwd, "b", reason === "bytes" ? "123456" : "1");
+    if (reason === "file count") writeFile(cwd, "c", "1");
+    await service.recordPostTurnEvidence({
+      cwd,
+      handle,
+      stopReason: "end_turn",
+      toolCalls: [{ ...tool, diffs: [{ path: "a", oldText: "a", newText: "b" }] }],
+    });
+    const result = await preview(handle.checkpointId);
+    expect(result.incompleteEvidence).toBe(true);
+    expect(result.files.some((f) => f.preselected)).toBe(false);
+    result.dispose();
+  });
+
+  it.runIf(process.platform === "linux")(
+    "binds rename to the validated directory when an ancestor is swapped at the syscall",
+    async () => {
+      const { cwd, create, preview, apply } = checkpointFixture();
+      const outside = makeTempDir("sgy-cp-race-");
+      writeFile(cwd, "dir/file", "before");
+      fs.chmodSync(path.join(cwd, "dir/file"), 0o600);
+      const handle = await create();
+      writeFile(cwd, "dir/file", "after");
+      writeFile(outside, "file", "private");
+      const view = await preview(handle.checkpointId);
+      const rename = fs.promises.rename;
+      const spy = vi.spyOn(fs.promises, "rename").mockImplementationOnce(async (from, to) => {
+        fs.renameSync(path.join(cwd, "dir"), path.join(cwd, "moved"));
+        fs.symlinkSync(outside, path.join(cwd, "dir"));
+        fs.writeFileSync(path.join(outside, path.basename(String(from))), "decoy");
+        await rename(from, to);
+      });
+      try {
+        expect(await applyRestore({ ...apply, preview: view, selectedPaths: ["dir/file"] })).toMatchObject({
+          ok: true,
+        });
+        expect(fs.readFileSync(path.join(cwd, "moved/file"), "utf8")).toBe("before");
+        expect(spy).toHaveBeenCalled();
+        expect(fs.readFileSync(path.join(outside, "file"), "utf8")).toBe("private");
+        expect(fs.statSync(path.join(cwd, "moved/file")).mode & 0o777).toBe(0o600);
+      } finally {
+        spy.mockRestore();
+        view.dispose();
+      }
+    },
+  );
+
+  it("rejects inconsistent manifests, wrong identities, and mismatched blob bytes before writing", async () => {
+    const { cwd, service, create, preview, apply, options } = checkpointFixture();
+    writeFile(cwd, "f", "old");
+    const { checkpointId, workspaceHash } = await create();
+    writeFile(cwd, "f", "new");
+    const view = await preview(checkpointId);
+    const { record } = view;
+    for (const patch of [
+      { omitted: ["../bad"] },
+      { fileCount: 0 },
+      { totalBytes: 1 },
+      { files: { f: { ...record.files.f, oid: "../bad" } } },
+      { postTurn: { recordedAt: 1, files: { "../bad": {} } } },
+    ]) {
+      expect(parseCheckpointRecord({ ...record, ...patch })).toBeNull();
+    }
+    const args = { cwd, service, checkpointId, ownerSessionId: null, sessions: [] };
+    const badBlob = { ...service, readBlob: async () => Buffer.from("bad") };
+    expect(await previewRestore({ ...args, service: badBlob })).toMatchObject({
+      ok: false,
+      reason: "snapshot-missing",
+    });
+    expect(await applyRestore({ ...apply, preview: view, service: badBlob, selectedPaths: ["f"] })).toMatchObject({
+      ok: false,
+      reason: "partial-failure",
+    });
+    expect(
+      await previewRestore({
+        ...args,
+        service: { ...service, loadCheckpoint: async () => ({ ...record, workspaceRoot: options.stateDir }) },
+      }),
+    ).toMatchObject({ ok: false, reason: "checkout-mismatch" });
+    fs.writeFileSync(
+      path.join(options.stateDir, "checkpoints", workspaceHash, "meta", checkpointId + ".json"),
+      JSON.stringify({ ...record, files: {}, fileCount: 0, totalBytes: 0 }),
+    );
+    expect(await previewRestore(args)).toMatchObject({ ok: false, reason: "snapshot-missing" });
+    expect(fs.readFileSync(path.join(cwd, "f"), "utf8")).toBe("new");
+    view.dispose();
+  });
+
+  it("stops disabled discovery before initialization and cancelled evidence before persistence", async () => {
+    const { cwd, service, options, capture, disable } = checkpointFixture();
+    const pending = capture();
+    disable();
+    expect(await pending).toEqual({ kind: "disabled" });
+    expect(fs.existsSync(path.join(options.stateDir, "checkpoints"))).toBe(false);
+    const live = createCheckpointService({ ...options, isEnabled: () => true });
+    const cap = await capture(live);
+    if (cap.kind !== "captured") throw new Error("capture failed");
+    const { handle } = cap;
+    const controller = new AbortController();
+    const post = live.recordPostTurnEvidence({ handle, cwd, toolCalls: [], signal: controller.signal });
+    controller.abort();
+    await post;
+    await service.recordPostTurnEvidence({ handle, cwd, toolCalls: [] });
+    expect((await live.loadCheckpoint(handle.workspaceHash, handle.checkpointId))?.postTurn).toBeUndefined();
+    expect(
+      await previewRestore({
+        service: live,
+        signal: controller.signal,
+        cwd,
+        checkpointId: handle.checkpointId,
+        ownerSessionId: null,
+        sessions: [],
+      }),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("rejects files newly ignored after preview and stale previews after pruning", async () => {
+    const { cwd, service, create, preview, apply } = checkpointFixture({ maxCheckpoints: 1 });
+    writeFile(cwd, "f", "old");
+    const handle = await create();
+    writeFile(cwd, "f", "new");
+    const view = await preview(handle.checkpointId);
+    writeFile(cwd, ".gitignore", "f\n");
+    expect(await applyRestore({ ...apply, preview: view, selectedPaths: ["f"] })).toMatchObject({
+      ok: false,
+      restored: [],
+    });
+    expect(fs.readFileSync(path.join(cwd, "f"), "utf8")).toBe("new");
+    view.dispose();
+    await create();
+    expect(
+      await previewRestore({ cwd, service, checkpointId: handle.checkpointId, ownerSessionId: null, sessions: [] }),
+    ).toMatchObject({ ok: false, reason: "not-found" });
+  });
+
+  it.runIf(process.platform === "linux")(
+    "keeps delete, recreate and cleanup bound to an open directory during swaps",
+    async () => {
+      const { cwd, service, create, preview, apply, tool } = checkpointFixture();
+      const outside = makeTempDir("sgy-cp-race-");
+      writeFile(cwd, "gone/file", "old");
+      writeFile(cwd, "remove/keep", "old");
+      const handle = await create();
+      fs.unlinkSync(path.join(cwd, "gone/file"));
+      writeFile(cwd, "remove/file", "new");
+      writeFile(outside, "file", "private");
+      await service.recordPostTurnEvidence({
+        cwd,
+        handle,
+        toolCalls: [{ ...tool, diffs: [{ path: "remove/file", oldText: null, newText: "new" }] }],
+        stopReason: "end_turn",
+      });
+      const view = await preview(handle.checkpointId);
+      function swap(dir: string) {
+        fs.renameSync(path.join(cwd, dir), path.join(cwd, dir + "-moved"));
+        fs.symlinkSync(outside, path.join(cwd, dir));
+      }
+      const unlink = fs.promises.unlink;
+      const link = fs.promises.link;
+      const deleting = vi.spyOn(fs.promises, "unlink").mockImplementationOnce(async (target) => {
+        swap("remove");
+        await unlink(target);
+      });
+      const recreating = vi.spyOn(fs.promises, "link").mockImplementationOnce(async (from, to) => {
+        swap("gone");
+        await link(from, to);
+      });
+      try {
+        const result = await applyRestore({ ...apply, preview: view, selectedPaths: ["remove/file", "gone/file"] });
+        expect(result.restored).toEqual(["remove/file", "gone/file"]);
+        expect(fs.readFileSync(path.join(outside, "file"), "utf8")).toBe("private");
+        expect(fs.readdirSync(path.join(cwd, "gone-moved"))).toEqual(["file"]);
+        expect(fs.readdirSync(path.join(cwd, "remove-moved"))).toEqual(["keep"]);
+      } finally {
+        deleting.mockRestore();
+        recreating.mockRestore();
+        view.dispose();
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "verifies temp identity, current bytes and owner again at replacement",
+    async () => {
+      const { cwd, service, preview, apply, create } = checkpointFixture();
+      writeFile(cwd, "f", "old");
+      const handle = await create();
+      writeFile(cwd, "f", "new");
+      const view = await preview(handle.checkpointId);
+      for (const change of ["temp", "owner", "rewrite", "chmod", "content"]) {
+        let owned = true;
+        const guarded = {
+          ...service,
+          verifyShadowSnapshot: async (record: typeof view.record) => {
+            const valid = await service.verifyShadowSnapshot(record);
+            const tmp = fs.readdirSync(cwd).find((name) => name.startsWith(".sgy-restore-"));
+            if (tmp) {
+              if (change === "temp") {
+                fs.unlinkSync(path.join(cwd, tmp));
+                writeFile(cwd, tmp, "bad");
+              }
+              if (change === "rewrite") writeFile(cwd, tmp, "bad");
+              if (change === "chmod") fs.chmodSync(path.join(cwd, tmp), 0o666);
+              if (change === "owner") owned = false;
+              if (change === "content") writeFile(cwd, "f", "abc");
+            }
+            return valid;
+          },
+        };
+        expect(
+          await applyRestore({
+            ...apply,
+            preview: view,
+            service: guarded,
+            selectedPaths: ["f"],
+            isCurrent: () => owned,
+          }),
+        ).toMatchObject({ ok: false, restored: [] });
+        expect(fs.readFileSync(path.join(cwd, "f"), "utf8")).toBe(change === "content" ? "abc" : "new");
+      }
+      view.dispose();
+    },
+  );
+  it.each(["--stage", "--others", "--ignored", "check-ignore", "ls-tree"])(
+    "fails closed on %s discovery errors",
+    async (operation) => {
+      const { cwd, service, create, capture } = checkpointFixture();
+      writeFile(cwd, "f", "old");
+      const handle = await create();
+      const commands = await import("../../src/git/git-command.js");
+      const run = commands.runGit;
+      const spy = vi
+        .spyOn(commands, "runGit")
+        .mockImplementation((args, opts) =>
+          args.includes(operation)
+            ? Promise.resolve({ ok: false, reason: "failed", stderr: "discovery error" })
+            : run(args, opts),
+        );
+      try {
+        if (operation === "ls-tree") {
+          const record = await service.loadCheckpoint(handle.workspaceHash, handle.checkpointId);
+          expect(await service.verifyShadowSnapshot(record!)).toBe(false);
+        } else {
+          expect((await capture()).kind).toBe("failed");
+          await service.recordPostTurnEvidence({ cwd, handle, toolCalls: [], stopReason: "end_turn" });
+          const record = await service.loadCheckpoint(handle.workspaceHash, handle.checkpointId);
+          expect(record?.postTurn?.incomplete).toBe(true);
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it("excludes tracked private files and rechecks missing paths against current ignore rules", async () => {
+    const { cwd, options, create, preview } = checkpointFixture({}, true);
+    writeFile(cwd, ".state/secret", "private");
+    writeFile(cwd, ".sgy/worktrees/checkout/file", "private");
+    writeFile(cwd, "ignored", "private");
+    writeFile(cwd, "removed", "old");
+    commitAll(cwd, options.env);
+    writeFile(cwd, ".gitignore", "ignored\n");
+    const handle = await create();
+    fs.unlinkSync(path.join(cwd, "removed"));
+    writeFile(cwd, ".gitignore", "ignored\nremoved\n");
+    const view = await preview(handle.checkpointId);
+    expect(Object.keys(view.record.files).sort()).toEqual([".gitignore", "removed"]);
+    expect(view.files.map((file) => file.path)).toEqual([".gitignore"]);
+    view.dispose();
+  });
+  it("is a complete no-op when disabled and creates no checkpoint directory", async () => {
+    const repo = makeTempDir("sgy-cp-off-repo-");
+    const stateDir = makeTempDir("sgy-cp-off-state-");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+    writeFile(repo, "a.txt", "hello\n");
+    commitAll(repo, env);
+
+    const svc = createCheckpointService({ isEnabled: () => false, stateDir, env });
+    const outcome = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-1",
+      cwd: repo,
+      promptText: "edit a",
+    });
+    expect(outcome).toEqual({ kind: "disabled" });
+    expect(fs.existsSync(path.join(stateDir, "checkpoints"))).toBe(false);
+    expect(await svc.listCheckpoints(repo)).toEqual([]);
+  });
+
+  it("captures exact bytes and modes, persists across restart, keeps user Git untouched, and never runs filters or hooks", async () => {
+    const repo = makeTempDir("sgy-cp-main-");
+    const stateDir = makeTempDir("sgy-cp-state-");
+    const markerFile = path.join(makeTempDir("sgy-cp-marker-"), "ran.txt");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+
+    writeFile(repo, ".gitignore", "ignored.log\nsecret/\n");
+    writeFile(repo, ".gitattributes", "*.txt filter=trap text=auto eol=lf\n");
+    writeFile(repo, "crlf.txt", "line1\r\nline2\r\n");
+    writeFile(repo, "script.sh", "#!/bin/sh\necho ok\n");
+    fs.writeFileSync(path.join(repo, "bin.dat"), Buffer.from([0, 1, 2, 255, 13, 10]));
+    commitAll(repo, env);
+
+    execFileSync(
+      "git",
+      ["config", "filter.trap.clean", `node -e "require('fs').writeFileSync(${JSON.stringify(markerFile)}, 'clean')"`],
+      {
+        cwd: repo,
+        env,
+      },
+    );
+    execFileSync(
+      "git",
+      [
+        "config",
+        "filter.trap.smudge",
+        `node -e "require('fs').writeFileSync(${JSON.stringify(markerFile)}, 'smudge')"`,
+      ],
+      {
+        cwd: repo,
+        env,
+      },
+    );
+
+    // Uncommitted edits, untracked file, ignored file, nested repo, managed worktree, symlink
+    writeFile(repo, "crlf.txt", "edited\r\nwith crlf\r\n");
+    writeFile(repo, "untracked.txt", "new local note\n");
+    writeFile(repo, "ignored.log", "ignore me\n");
+    writeFile(repo, "secret/key.txt", "hidden\n");
+    writeFile(repo, ".sgy/worktrees/wt1/file.txt", "managed worktree\n");
+
+    const nestedRepo = path.join(repo, "nested-repo");
+    fs.mkdirSync(nestedRepo, { recursive: true });
+    initRepo(nestedRepo, env);
+    writeFile(nestedRepo, "inside.txt", "nested\n");
+    commitAll(nestedRepo, env);
+
+    const outsideDir = makeTempDir("sgy-cp-outside-");
+    writeFile(outsideDir, "escape.txt", "outside\n");
+
+    const indexPath = path.join(repo, ".git", "index");
+    const headBefore = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim();
+    const refsBefore = execFileSync("git", ["for-each-ref"], { cwd: repo, env, encoding: "utf8" });
+    const indexBytesBefore = fs.readFileSync(indexPath);
+    const reflogBefore = execFileSync("git", ["reflog"], { cwd: repo, env, encoding: "utf8" });
+
+    // Inject hostile inherited Git overrides to prove scrubbing works
+    const hostileEnv: NodeJS.ProcessEnv = {
+      ...env,
+      GIT_INDEX_FILE: path.join(outsideDir, "hostile-index"),
+      GIT_OBJECT_DIRECTORY: path.join(outsideDir, "hostile-objs"),
+      GIT_CONFIG_PARAMETERS: "'core.autocrlf=true'",
+    };
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env: hostileEnv });
+    const captured = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "turn-1",
+      cwd: repo,
+      promptText: "Fix \u001b[31mcrlf\u001b[0m\nand script",
+    });
+
+    expect(captured.kind).toBe("captured");
+    if (captured.kind !== "captured") return;
+
+    // User Git state and filter/hook trap completely untouched
+    expect(fs.existsSync(markerFile)).toBe(false);
+    expect(fs.readFileSync(indexPath).equals(indexBytesBefore)).toBe(true);
+    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim()).toBe(headBefore);
+    expect(execFileSync("git", ["for-each-ref"], { cwd: repo, env, encoding: "utf8" })).toBe(refsBefore);
+    expect(execFileSync("git", ["reflog"], { cwd: repo, env, encoding: "utf8" })).toBe(reflogBefore);
+
+    const cpDir = path.join(stateDir, "checkpoints", captured.handle.workspaceHash);
+
+    // Restart with a fresh service instance
+    const svc2 = createCheckpointService({ isEnabled: () => true, stateDir, env });
+    const list = await svc2.listCheckpoints(repo);
+    expect(list).toHaveLength(1);
+    expect(list[0]!.promptSnippet).toBe("Fix crlf and script");
+
+    const record = await svc2.loadCheckpoint(captured.handle.workspaceHash, captured.handle.checkpointId);
+    expect(record).not.toBeNull();
+    expect(await svc2.verifyShadowSnapshot(record!)).toBe(true);
+
+    // Included files with exact raw bytes and modes
+    expect(record!.files["crlf.txt"]).toBeDefined();
+    expect(record!.files["untracked.txt"]).toBeDefined();
+    expect(record!.files["bin.dat"]).toBeDefined();
+    expect(record!.files["script.sh"]?.mode).toBe("100644");
+    expect((await svc2.readBlob(record!.workspaceHash, record!.files["crlf.txt"]!.oid)).toString("utf8")).toBe(
+      "edited\r\nwith crlf\r\n",
+    );
+    expect(await svc2.readBlob(record!.workspaceHash, record!.files["bin.dat"]!.oid)).toEqual(
+      Buffer.from([0, 1, 2, 255, 13, 10]),
+    );
+
+    // Exclusions
+    expect(record!.files["ignored.log"]).toBeUndefined();
+    expect(record!.files["secret/key.txt"]).toBeUndefined();
+    expect(record!.files[".sgy/worktrees/wt1/file.txt"]).toBeUndefined();
+    expect(record!.files["nested-repo/inside.txt"]).toBeUndefined();
+    expect(record!.files["link.txt"]).toBeUndefined();
+    expect(record!.files["link-dir/escape.txt"]).toBeUndefined();
+
+    // Temp dir cleaned up
+    expect(fs.readdirSync(path.join(cpDir, "tmp"))).toEqual([]);
+  });
+
+  it("isolates linked worktrees, supports concurrent captures, and excludes stateDir inside workspace", async () => {
+    const repo = makeTempDir("sgy-cp-wt-main-");
+    const wtDir = path.join(makeTempDir("sgy-cp-wt-linked-"), "linked");
+    const stateDir = path.join(repo, ".local-state");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+    writeFile(repo, "shared.txt", "main-v1\n");
+    commitAll(repo, env);
+
+    execFileSync("git", ["worktree", "add", "-b", "feature", wtDir], { cwd: repo, env });
+    writeFile(wtDir, "shared.txt", "wt-v1\n");
+    writeFile(stateDir, "secret-state.json", '{"token":"x"}\n');
+
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });
+    const [capMain1, capMain2, capWt] = await Promise.all([
+      svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-1", cwd: repo, promptText: "main-1" }),
+      svc.captureBeforeTurn({ sessionId: sid("s-2"), turnId: "t-2", cwd: repo, promptText: "main-2" }),
+      svc.captureBeforeTurn({ sessionId: sid("s-3"), turnId: "t-3", cwd: wtDir, promptText: "wt-1" }),
+    ]);
+
+    expect(capMain1.kind).toBe("captured");
+    expect(capMain2.kind).toBe("captured");
+    expect(capWt.kind).toBe("captured");
+    if (capMain1.kind !== "captured" || capMain2.kind !== "captured" || capWt.kind !== "captured") return;
+
+    expect(capMain1.handle.workspaceHash).toBe(capMain2.handle.workspaceHash);
+    expect(capMain1.handle.workspaceHash).not.toBe(capWt.handle.workspaceHash);
+
+    const mainList = await svc.listCheckpoints(repo);
+    const wtList = await svc.listCheckpoints(wtDir);
+    expect(mainList).toHaveLength(2);
+    expect(wtList).toHaveLength(1);
+
+    const mainRec = await svc.loadCheckpoint(capMain1.handle.workspaceHash, capMain1.handle.checkpointId);
+    expect(mainRec!.files[".local-state/secret-state.json"]).toBeUndefined();
+    expect((await svc.readBlob(mainRec!.workspaceHash, mainRec!.files["shared.txt"]!.oid)).toString("utf8")).toBe(
+      "main-v1\n",
+    );
+
+    const wtRec = await svc.loadCheckpoint(capWt.handle.workspaceHash, capWt.handle.checkpointId);
+    expect((await svc.readBlob(wtRec!.workspaceHash, wtRec!.files["shared.txt"]!.oid)).toString("utf8")).toBe(
+      "wt-v1\n",
+    );
+
+    expect(fs.readdirSync(path.join(stateDir, "checkpoints", capMain1.handle.workspaceHash, "tmp"))).toEqual([]);
+  });
+
+  it("prunes LRU snapshots while preserving in-use pinned previews and cleans up on limits, abort, and non-Git folders", async () => {
+    const repo = makeTempDir("sgy-cp-lru-repo-");
+    const nonGit = makeTempDir("sgy-cp-nongit-");
+    const stateDir = makeTempDir("sgy-cp-lru-state-");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+    writeFile(repo, "f.txt", "v1\n");
+    commitAll(repo, env);
+
+    let tick = 1_000;
+    const svc = createCheckpointService({
+      isEnabled: () => true,
+      stateDir,
+      env,
+      now: () => (tick += 100),
+      limits: { maxCheckpoints: 2, maxFileBytes: 1024, maxTotalBytes: 4096, maxFiles: 10 },
+    });
+
+    expect(
+      await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-0", cwd: nonGit, promptText: "non-git" }),
+    ).toEqual({ kind: "not-a-repo" });
+
+    const c1 = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-1", cwd: repo, promptText: "first" });
+    expect(c1.kind).toBe("captured");
+    if (c1.kind !== "captured") return;
+
+    // Pin c1 so LRU pruning cannot evict it while previewed
+    const unpin1 = svc.pinCheckpoint(c1.handle.workspaceHash, c1.handle.checkpointId);
+
+    writeFile(repo, "f.txt", "v2\n");
+    const c2 = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-2", cwd: repo, promptText: "second" });
+    expect(c2.kind).toBe("captured");
+    if (c2.kind !== "captured") return;
+
+    writeFile(repo, "f.txt", "v3\n");
+    const c3 = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-3", cwd: repo, promptText: "third" });
+    expect(c3.kind).toBe("captured");
+    if (c3.kind !== "captured") return;
+
+    // c2 (unpinned LRU) should be evicted; c1 (pinned) and c3 (newest) survive
+    const afterPinPrune = await svc.listCheckpoints(repo);
+    expect(afterPinPrune.map((item) => item.id).sort()).toEqual(
+      [c1.handle.checkpointId, c3.handle.checkpointId].sort(),
+    );
+    const c1Rec = await svc.loadCheckpoint(c1.handle.workspaceHash, c1.handle.checkpointId);
+    expect(c1Rec).not.toBeNull();
+    expect(await svc.verifyShadowSnapshot(c1Rec!)).toBe(true);
+
+    // Unpin c1 and add c4 -> now oldest unpinned (c3, since c1 was just accessed via loadCheckpoint!) is evicted
+    unpin1();
+    writeFile(repo, "f.txt", "v4\n");
+    const c4 = await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-4", cwd: repo, promptText: "fourth" });
+    expect(c4.kind).toBe("captured");
+    const afterUnpin = await svc.listCheckpoints(repo);
+    expect(afterUnpin).toHaveLength(2);
+    expect(afterUnpin.some((item) => item.id === c1.handle.checkpointId)).toBe(true);
+
+    // Exceed maxFileBytes -> fails cleanly with no leftover temp files
+    writeFile(repo, "huge.bin", "x".repeat(2048));
+    const tooLarge = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-5",
+      cwd: repo,
+      promptText: "too big",
+    });
+    expect(tooLarge).toMatchObject({ kind: "failed", warning: expect.stringMatching(/limit/i) });
+    fs.unlinkSync(path.join(repo, "huge.bin"));
+
+    // Aborted capture fails cleanly
+    const abort = new AbortController();
+    abort.abort();
+    const aborted = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-6",
+      cwd: repo,
+      promptText: "aborted",
+      signal: abort.signal,
+    });
+    expect(aborted.kind).toBe("failed");
+
+    const cpDir = path.join(stateDir, "checkpoints", c1.handle.workspaceHash);
+    expect(fs.readdirSync(path.join(cpDir, "tmp"))).toEqual([]);
+
+    // Helpers sanity
+    expect(isSafeRelativeCheckpointPath("../escape")).toBe(false);
+    expect(isSafeRelativeCheckpointPath(".git/config")).toBe(false);
+    expect(isSafeRelativeCheckpointPath(".sgy/worktrees/a/b.ts")).toBe(false);
+    expect(isSafeRelativeCheckpointPath("src/ok.ts")).toBe(true);
+    expect(sanitizePromptSnippet("  ")).toBe("(empty prompt)");
+    expect(scrubGitEnv({ GIT_DIR: "/bad", PATH: "/usr/bin" })).toMatchObject({
+      PATH: "/usr/bin",
+      GIT_CONFIG_NOSYSTEM: "1",
+    });
+    expect(scrubGitEnv({ GIT_DIR: "/bad" }).GIT_DIR).toBeUndefined();
+    expect(hashWorkspaceRoot("/a/b")).toHaveLength(32);
+  });
+
+  it.runIf(process.platform === "linux")("classifies changes and restores edits without touching Git", async () => {
+    const repo = makeTempDir("sgy-cp-restore-repo-");
+    const stateDir = makeTempDir("sgy-cp-restore-state-");
+    const outsideDir = makeTempDir("sgy-cp-restore-outside-");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+
+    writeFile(repo, "edited.ts", "committed\n");
+    writeFile(repo, "sub/deleted.ts", "keep me\n");
+    writeFile(repo, "shell.ts", "orig-shell\n");
+    writeFile(repo, "overlap.ts", "v0\n");
+    writeFile(repo, "external.ts", "ext-0\n");
+    writeFile(repo, "binary.dat", "\x00\x01\x02");
+    commitAll(repo, env);
+
+    // Earlier uncommitted user edit before turn (must be restored to THIS, not HEAD!)
+    writeFile(repo, "edited.ts", "user-edit-before-turn\nline2\n");
+    const indexBefore = fs.readFileSync(path.join(repo, ".git", "index"));
+    const headBefore = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim();
+
+    let tick = 10_000;
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env, now: () => (tick += 1_000) });
+
+    // Turn 1 capture
+    const cap1 = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-1",
+      cwd: repo,
+      promptText: "turn 1 edits",
+    });
+    expect(cap1.kind).toBe("captured");
+    if (cap1.kind !== "captured") return;
+
+    // Preview BEFORE post-turn evidence -> ambiguous, nothing preselected
+    writeFile(repo, "edited.ts", "agent-edit\nline2\nline3\n");
+    const noEvidencePreview = await previewRestore({
+      service: svc,
+      checkpointId: cap1.handle.checkpointId,
+      cwd: repo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(noEvidencePreview.ok).toBe(true);
+    if (!noEvidencePreview.ok) return;
+    expect(noEvidencePreview.preview.incompleteEvidence).toBe(true);
+    expect(noEvidencePreview.preview.files.find((f) => f.path === "edited.ts")).toMatchObject({
+      confidence: "ambiguous",
+      preselected: false,
+    });
+    noEvidencePreview.preview.dispose();
+
+    fs.rmSync(path.join(repo, "sub"), { recursive: true, force: true });
+    writeFile(repo, "created.ts", "brand new\n");
+    writeFile(repo, "shell.ts", "changed-by-shell\n");
+    writeFile(repo, "overlap.ts", "v1\n");
+    fs.writeFileSync(path.join(repo, "binary.dat"), Buffer.from([0, 9, 9, 9]));
+
+    await svc.recordPostTurnEvidence({
+      handle: cap1.handle,
+      cwd: repo,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [
+            { path: "edited.ts", oldText: "user-edit-before-turn\nline2\n", newText: "agent-edit\nline2\nline3\n" },
+            { path: "created.ts", oldText: null, newText: "brand new\n" },
+            { path: "overlap.ts", oldText: "v0\n", newText: "v1\n" },
+            { path: "binary.dat", oldText: "", newText: "" },
+          ],
+          diffPaths: ["sub/deleted.ts"],
+        },
+        {
+          toolCallId: "tc-2",
+          name: "run_command",
+          title: "Run",
+          kind: "execute",
+          status: "completed",
+          locations: [],
+        },
+      ],
+    });
+
+    // Turn 2 overlaps overlap.ts
+    const cap2 = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-2",
+      cwd: repo,
+      promptText: "turn 2 overlap",
+    });
+    expect(cap2.kind).toBe("captured");
+    if (cap2.kind !== "captured") return;
+    writeFile(repo, "overlap.ts", "v2\n");
+    await svc.recordPostTurnEvidence({
+      handle: cap2.handle,
+      cwd: repo,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "tc-3",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [{ path: "overlap.ts", oldText: "v1\n", newText: "v2\n" }],
+        },
+      ],
+    });
+
+    // External post-turn edit on external.ts (not in turn 1 postTurn)
+    writeFile(repo, "external.ts", "ext-after\n");
+    writeFile(outsideDir, "secret.txt", "outside\n");
+
+    const previewRes = await previewRestore({
+      service: svc,
+      checkpointId: cap1.handle.checkpointId,
+      cwd: repo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(previewRes.ok).toBe(true);
+    if (!previewRes.ok) return;
+
+    const byPath = new Map(previewRes.preview.files.map((f) => [f.path, f]));
+    expect(byPath.get("edited.ts")).toMatchObject({
+      effect: "restore",
+      confidence: "proven",
+      preselected: true,
+      added: 1,
+      removed: 2,
+    });
+    expect(byPath.get("sub/deleted.ts")).toMatchObject({
+      effect: "recreate",
+      confidence: "ambiguous",
+      preselected: false,
+    });
+    expect(byPath.get("created.ts")).toMatchObject({
+      effect: "delete",
+      confidence: "proven",
+      preselected: true,
+      removed: 2,
+    });
+    expect(byPath.get("binary.dat")).toMatchObject({
+      effect: "restore",
+      confidence: "ambiguous",
+      preselected: false,
+      isBinary: true,
+    });
+    expect(byPath.get("shell.ts")).toMatchObject({
+      effect: "restore",
+      confidence: "ambiguous",
+      preselected: false,
+    });
+    expect(byPath.get("overlap.ts")).toMatchObject({
+      effect: "restore",
+      confidence: "overlapping",
+      preselected: false,
+    });
+    expect(byPath.get("external.ts")).toMatchObject({
+      effect: "restore",
+      confidence: "external",
+      preselected: false,
+    });
+
+    const selected = previewRes.preview.files.filter((f) => f.preselected).map((f) => f.path);
+    const applied = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: [...selected, "binary.dat", "sub/deleted.ts"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    previewRes.preview.dispose();
+
+    expect(applied.ok).toBe(true);
+    expect(fs.readFileSync(path.join(repo, "edited.ts"), "utf8")).toBe("user-edit-before-turn\nline2\n");
+    expect(fs.readFileSync(path.join(repo, "sub/deleted.ts"), "utf8")).toBe("keep me\n");
+    expect(fs.existsSync(path.join(repo, "created.ts"))).toBe(false);
+    expect(fs.readFileSync(path.join(repo, "binary.dat"))).toEqual(Buffer.from([0, 1, 2]));
+    // Unselected files stayed untouched
+    expect(fs.readFileSync(path.join(repo, "shell.ts"), "utf8")).toBe("changed-by-shell\n");
+    expect(fs.readFileSync(path.join(repo, "external.ts"), "utf8")).toBe("ext-after\n");
+    // Git index & HEAD untouched
+    expect(fs.readFileSync(path.join(repo, ".git", "index")).equals(indexBefore)).toBe(true);
+    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, env, encoding: "utf8" }).trim()).toBe(headBefore);
+  });
+
+  it.runIf(process.platform === "linux")("blocks busy or unsafe restores and retries partial failures", async () => {
+    const repo = makeTempDir("sgy-cp-adv-repo-");
+    const otherRepo = makeTempDir("sgy-cp-adv-other-");
+    const stateDir = makeTempDir("sgy-cp-adv-state-");
+    const outsideDir = makeTempDir("sgy-cp-adv-outside-");
+    const env = gitEnvFor(repo);
+    initRepo(repo, env);
+    initRepo(otherRepo, gitEnvFor(otherRepo));
+    writeFile(repo, "ok.txt", "before-ok\n");
+    writeFile(repo, "changed.txt", "before-changed\n");
+    writeFile(repo, "swapped.txt", "before-swapped\n");
+    writeFile(otherRepo, "other.txt", "other\n");
+    commitAll(repo, env);
+    commitAll(otherRepo, gitEnvFor(otherRepo));
+
+    let enabled = true;
+    const svc = createCheckpointService({ isEnabled: () => enabled, stateDir, env });
+    const cap = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-1",
+      cwd: repo,
+      promptText: "edit three",
+    });
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+
+    writeFile(repo, "ok.txt", "after-ok\n");
+    writeFile(repo, "changed.txt", "after-changed\n");
+    writeFile(repo, "swapped.txt", "after-swapped\n");
+    await svc.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd: repo,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [
+            { path: "ok.txt", oldText: "before-ok\n", newText: "after-ok\n" },
+            { path: "changed.txt", oldText: "before-changed\n", newText: "after-changed\n" },
+            { path: "swapped.txt", oldText: "before-swapped\n", newText: "after-swapped\n" },
+          ],
+        },
+      ],
+    });
+
+    const previewRes = await previewRestore({
+      service: svc,
+      checkpointId: cap.handle.checkpointId,
+      cwd: repo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(previewRes.ok).toBe(true);
+    if (!previewRes.ok) return;
+
+    // 1. Busy builder on same checkout blocks, busy session on other checkout does NOT block, unresolved fails closed
+    const busyBuilder = {
+      ...createSessionState(sid("b-1"), absPath(repo)),
+      status: "working" as const,
+      role: "builder" as const,
+      parentSessionId: sid("s-1"),
+      title: "Worker One",
+    };
+    const busyOther = {
+      ...createSessionState(sid("s-other"), absPath(otherRepo)),
+      status: "thinking" as const,
+      title: "Other Repo",
+    };
+    const busyUnresolved = {
+      ...createSessionState(sid("s-missing"), absPath(path.join(repo, "does-not-exist-subdir"))),
+      status: "waiting_input" as const,
+      title: "Ghost Session",
+    };
+
+    expect(
+      await findBlockingSessions({ targetRoot: previewRes.preview.workspaceRoot, sessions: [busyOther], env }),
+    ).toEqual([]);
+    const blockers = await findBlockingSessions({
+      targetRoot: previewRes.preview.workspaceRoot,
+      sessions: [busyBuilder, busyOther, busyUnresolved],
+      env,
+    });
+    expect(blockers.map((b) => b.sessionId)).toEqual(["b-1", "s-missing"]);
+    expect(formatBlockingSessionsMessage(blockers)).toContain("Worker One (builder)");
+    expect(formatBlockingSessionsMessage(blockers)).toContain("Ghost Session (unresolved checkout)");
+
+    const blockedApply = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["ok.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [busyBuilder],
+      env,
+    });
+    expect(blockedApply).toMatchObject({ ok: false, reason: "busy" });
+    expect(fs.readFileSync(path.join(repo, "ok.txt"), "utf8")).toBe("after-ok\n");
+
+    // 2. Reject path traversal, changed owner, disabled opt-in
+    const badPath = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["../escape.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    expect(badPath).toMatchObject({ ok: false, reason: "invalid-path" });
+
+    const wrongOwner = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["ok.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-2"),
+      sessions: () => [],
+      env,
+    });
+    expect(wrongOwner).toMatchObject({ ok: false, reason: "owner-changed" });
+
+    enabled = false;
+    const disabledApply = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["ok.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    expect(disabledApply).toMatchObject({ ok: false, reason: "disabled" });
+    enabled = true;
+
+    // 3. Mutate changed.txt after preview -> partial failure!
+    writeFile(repo, "changed.txt", "modified-after-preview\n");
+    writeFile(outsideDir, "victim.txt", "DO NOT TOUCH\n");
+
+    const partial = await applyRestore({
+      service: svc,
+      preview: previewRes.preview,
+      selectedPaths: ["ok.txt", "changed.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    previewRes.preview.dispose();
+
+    expect(partial.ok).toBe(false);
+    if (partial.ok) return;
+    expect(partial.reason).toBe("partial-failure");
+    expect(partial.restored).toEqual(["ok.txt"]);
+    expect(partial.failed.map((f) => f.path)).toEqual(["changed.txt"]);
+    expect(fs.readFileSync(path.join(repo, "ok.txt"), "utf8")).toBe("before-ok\n");
+    expect(fs.readFileSync(path.join(repo, "changed.txt"), "utf8")).toBe("modified-after-preview\n");
+    expect(fs.readFileSync(path.join(outsideDir, "victim.txt"), "utf8")).toBe("DO NOT TOUCH\n");
+
+    // 4. Retry on fresh preview: changed.txt is now unselected (modified_after_turn), manual selection succeeds!
+    const retryPreview = await previewRestore({
+      service: svc,
+      checkpointId: cap.handle.checkpointId,
+      cwd: repo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(retryPreview.ok).toBe(true);
+    if (!retryPreview.ok) return;
+    expect(retryPreview.preview.files.find((f) => f.path === "changed.txt")).toMatchObject({
+      confidence: "modified_after_turn",
+      preselected: false,
+      selectable: true,
+    });
+    const retryApply = await applyRestore({
+      service: svc,
+      preview: retryPreview.preview,
+      selectedPaths: ["changed.txt"],
+      cwd: repo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    retryPreview.preview.dispose();
+    expect(retryApply).toMatchObject({ ok: true, restored: ["changed.txt"] });
+    expect(fs.readFileSync(path.join(repo, "changed.txt"), "utf8")).toBe("before-changed\n");
+  });
+
+  it("handles preview/apply error guards, empty repos, truncated tool paths, unsafe ancestors, recreate/delete races, and limits", async () => {
+    const emptyRepo = makeTempDir("sgy-cp-empty-repo-");
+    const otherRepo = makeTempDir("sgy-cp-other-repo-");
+    const nonGit = makeTempDir("sgy-cp-plain-");
+    const stateDir = makeTempDir("sgy-cp-edge-state-");
+    const env = gitEnvFor(emptyRepo);
+    initRepo(emptyRepo, env);
+    initRepo(otherRepo, gitEnvFor(otherRepo));
+    writeFile(otherRepo, "x.txt", "x\n");
+    commitAll(otherRepo, gitEnvFor(otherRepo));
+
+    let enabled = true;
+    const svc = createCheckpointService({
+      isEnabled: () => enabled,
+      stateDir,
+      env,
+      limits: { maxFileBytes: 512, maxTotalBytes: 700, maxFiles: 4, maxCheckpoints: 3 },
+    });
+
+    // Empty repo captures empty tree cleanly
+    const emptyCap = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-empty",
+      cwd: emptyRepo,
+      promptText: "a".repeat(140),
+    });
+    expect(emptyCap.kind).toBe("captured");
+    if (emptyCap.kind !== "captured") return;
+    expect(sanitizePromptSnippet("a".repeat(140)).endsWith("…")).toBe(true);
+
+    // Invalid OID readBlob fails
+    await expect(svc.readBlob(emptyCap.handle.workspaceHash, "not-a-sha")).rejects.toThrow(/Invalid checkpoint/);
+    await expect(svc.readBlob(emptyCap.handle.workspaceHash, "a".repeat(40))).rejects.toThrow(/git cat-file failed/);
+
+    // Non-existent cwd returns unavailable failure; listCheckpoints on non-Git returns []
+    expect(
+      await svc.captureBeforeTurn({
+        sessionId: sid("s-1"),
+        turnId: "t-missing-dir",
+        cwd: path.join(nonGit, "nope"),
+        promptText: "missing",
+      }),
+    ).toMatchObject({ kind: "failed", warning: expect.stringMatching(/unavailable/i) });
+    expect(await svc.listCheckpoints(nonGit)).toEqual([]);
+
+    // Double unpin and waiting on checkout restore lock
+    const releaseDouble = svc.pinCheckpoint(emptyCap.handle.workspaceHash, emptyCap.handle.checkpointId);
+    releaseDouble();
+    releaseDouble();
+    let releaseRestoreLock!: () => void;
+    let enteredLock!: () => void;
+    const lockEntered = new Promise<void>((resolve) => {
+      enteredLock = resolve;
+    });
+    const lockP = svc.withCheckoutRestoreLock(emptyCap.handle.workspaceRoot, async () => {
+      enteredLock();
+      await new Promise<void>((resolve) => {
+        releaseRestoreLock = resolve;
+      });
+    });
+    await lockEntered;
+    let waiterDone = false;
+    const waitP = svc.waitForRestoreOnCheckout(emptyRepo).then(() => {
+      waiterDone = true;
+    });
+    await Promise.resolve();
+    expect(waiterDone).toBe(false);
+    releaseRestoreLock();
+    await Promise.all([lockP, waitP]);
+    expect(waiterDone).toBe(true);
+
+    // previewRestore error guards: disabled, not-a-repo, not-found
+    enabled = false;
+    expect(
+      await previewRestore({
+        service: svc,
+        checkpointId: emptyCap.handle.checkpointId,
+        cwd: emptyRepo,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "disabled" });
+    enabled = true;
+
+    expect(
+      await previewRestore({
+        service: svc,
+        checkpointId: emptyCap.handle.checkpointId,
+        cwd: nonGit,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "not-a-repo" });
+
+    expect(
+      await previewRestore({
+        service: svc,
+        checkpointId: "missing-id",
+        cwd: emptyRepo,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "not-found" });
+
+    // Capture with real files, test maxTotalBytes and maxFiles limits
+    writeFile(emptyRepo, "a.txt", "a".repeat(300));
+    writeFile(emptyRepo, "b.txt", "b".repeat(300));
+    writeFile(emptyRepo, "c.txt", "c".repeat(300));
+    expect(
+      await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-big", cwd: emptyRepo, promptText: "big" }),
+    ).toMatchObject({ kind: "failed", warning: expect.stringMatching(/limit/i) });
+
+    writeFile(emptyRepo, "a.txt", "a\n");
+    writeFile(emptyRepo, "b.txt", "b\n");
+    writeFile(emptyRepo, "c.txt", "c\n");
+    writeFile(emptyRepo, "d.txt", "d\n");
+    writeFile(emptyRepo, "e.txt", "e\n");
+    expect(
+      await svc.captureBeforeTurn({ sessionId: sid("s-1"), turnId: "t-many", cwd: emptyRepo, promptText: "many" }),
+    ).toMatchObject({ kind: "failed", warning: expect.stringMatching(/file checkpoint limit/i) });
+
+    fs.unlinkSync(path.join(emptyRepo, "d.txt"));
+    fs.unlinkSync(path.join(emptyRepo, "e.txt"));
+    writeFile(emptyRepo, "sub/del.txt", "sub-del\n");
+    fs.unlinkSync(path.join(emptyRepo, "c.txt"));
+    commitAll(emptyRepo, env);
+
+    const cap = await svc.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-real",
+      cwd: emptyRepo,
+      promptText: "edit real",
+    });
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+
+    // Modify a.txt (diffPathsTruncated), delete sub/del.txt, create new.txt, and make b.txt too-large
+    writeFile(emptyRepo, "a.txt", "a-edited\n");
+    writeFile(emptyRepo, "b.txt", "x".repeat(600));
+    writeFile(emptyRepo, "new.txt", "created\n");
+    fs.unlinkSync(path.join(emptyRepo, "sub/del.txt"));
+
+    await svc.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd: emptyRepo,
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffPathsTruncated: true,
+          diffs: [{ path: "truncated.txt", pathTruncated: true, oldText: "", newText: "" }],
+          diffPaths: ["sub/del.txt"],
+        },
+        {
+          toolCallId: "tc-new",
+          name: "edit_file",
+          title: "Create",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [{ path: "new.txt", oldText: null, newText: "created\n" }],
+        },
+      ],
+    });
+
+    const prev = await previewRestore({
+      service: svc,
+      checkpointId: cap.handle.checkpointId,
+      cwd: emptyRepo,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env,
+    });
+    expect(prev.ok).toBe(true);
+    if (!prev.ok) return;
+
+    expect(prev.preview.files.find((f) => f.path === "a.txt")).toMatchObject({
+      confidence: "ambiguous",
+      preselected: false,
+      reason: "Tool diff paths were truncated",
+    });
+    expect(prev.preview.files.find((f) => f.path === "b.txt")).toMatchObject({
+      confidence: "unsafe",
+      selectable: false,
+    });
+
+    // applyRestore error guards: nothing-selected, checkout-mismatch
+    expect(
+      await applyRestore({
+        service: svc,
+        preview: prev.preview,
+        selectedPaths: [],
+        cwd: emptyRepo,
+        expectedOwnerSessionId: sid("s-1"),
+        currentOwnerSessionId: () => sid("s-1"),
+        sessions: () => [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "nothing-selected" });
+
+    expect(
+      await applyRestore({
+        service: svc,
+        preview: prev.preview,
+        selectedPaths: ["new.txt"],
+        cwd: otherRepo,
+        expectedOwnerSessionId: sid("s-1"),
+        currentOwnerSessionId: () => sid("s-1"),
+        sessions: () => [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "checkout-mismatch" });
+
+    // Delete new.txt after preview -> delete fails because file disappeared
+    fs.unlinkSync(path.join(emptyRepo, "new.txt"));
+    const delFail = await applyRestore({
+      service: svc,
+      preview: prev.preview,
+      selectedPaths: ["new.txt"],
+      cwd: emptyRepo,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env,
+    });
+    expect(delFail).toMatchObject({
+      ok: false,
+      reason: "partial-failure",
+      failed: [{ path: "new.txt", reason: expect.stringMatching(missingTargetError) }],
+    });
+
+    // Corrupt shadow snapshot ref -> applyRestore rejects with snapshot-missing
+    const repoGitDir = path.join(stateDir, "checkpoints", cap.handle.workspaceHash, "repo.git");
+    execFileSync("git", ["update-ref", "-d", prev.preview.record.refName], {
+      cwd: repoGitDir,
+      env: scrubGitEnv(env),
+    });
+    expect(
+      await applyRestore({
+        service: svc,
+        preview: prev.preview,
+        selectedPaths: ["a.txt"],
+        cwd: emptyRepo,
+        expectedOwnerSessionId: sid("s-1"),
+        currentOwnerSessionId: () => sid("s-1"),
+        sessions: () => [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "snapshot-missing" });
+    expect(
+      await previewRestore({
+        service: svc,
+        checkpointId: cap.handle.checkpointId,
+        cwd: emptyRepo,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      }),
+    ).toMatchObject({ ok: false, reason: "snapshot-missing" });
+    prev.preview.dispose();
+
+    // Additional edge cases: recreate race (file appeared), hardlink rejection, nested repo ancestor, symlink ancestor, malformed metadata, win32 path normalization
+    const repo2 = makeTempDir("sgy-cp-edge2-");
+    const env2 = gitEnvFor(repo2);
+    initRepo(repo2, env2);
+    writeFile(repo2, "dir/gone.txt", "before-gone\n");
+    writeFile(repo2, "hard.txt", "before-hard\n");
+    writeFile(repo2, "nest/a.txt", "before-nest\n");
+    writeFile(repo2, "linkdir/a.txt", "before-linkdir\n");
+    commitAll(repo2, env2);
+
+    const svc2 = createCheckpointService({ isEnabled: () => true, stateDir, env: env2 });
+    const cap2 = await svc2.captureBeforeTurn({
+      sessionId: sid("s-1"),
+      turnId: "t-edge2",
+      cwd: repo2,
+      promptText: "edge2",
+    });
+    expect(cap2.kind).toBe("captured");
+    if (cap2.kind !== "captured") return;
+
+    fs.unlinkSync(path.join(repo2, "dir/gone.txt"));
+    writeFile(repo2, "hard.txt", "after-hard\n");
+    writeFile(repo2, "nest/a.txt", "after-nest\n");
+    writeFile(repo2, "linkdir/a.txt", "after-linkdir\n");
+    await svc2.recordPostTurnEvidence({
+      handle: cap2.handle,
+      cwd: repo2,
+      toolCalls: [
+        {
+          toolCallId: "tc-local",
+          name: "shell",
+          title: "Local",
+          kind: "execute",
+          status: "completed",
+          locations: [],
+          local: true,
+        },
+        {
+          toolCallId: "tc-edge2",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffPaths: ["dir/gone.txt", "hard.txt", "nest/a.txt", "linkdir/a.txt", "../outside-ignored.txt"],
+        },
+      ],
+    });
+
+    const p2 = await previewRestore({
+      service: svc2,
+      checkpointId: cap2.handle.checkpointId,
+      cwd: repo2,
+      ownerSessionId: sid("s-1"),
+      sessions: [],
+      env: env2,
+    });
+    expect(p2.ok).toBe(true);
+    if (!p2.ok) return;
+
+    // Introduce races AFTER preview:
+    // 1. dir/gone.txt reappears
+    writeFile(repo2, "dir/gone.txt", "raced-in\n");
+    // 2. nest/ becomes a nested repo
+    fs.mkdirSync(path.join(repo2, "nest/.git"), { recursive: true });
+
+    const r2 = await applyRestore({
+      service: svc2,
+      preview: p2.preview,
+      selectedPaths: ["dir/gone.txt", "dir/gone.txt", "nest/a.txt"],
+      cwd: repo2,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env: env2,
+    });
+    expect(r2.ok).toBe(false);
+    expect(r2.failed.map((f) => f.path)).toContain("dir/gone.txt");
+    expect(r2.failed.map((f) => f.path)).toContain("nest/a.txt");
+
+    const applyOptions = {
+      preview: p2.preview,
+      selectedPaths: ["hard.txt"],
+      cwd: repo2,
+      expectedOwnerSessionId: sid("s-1"),
+      currentOwnerSessionId: () => sid("s-1"),
+      sessions: () => [],
+      env: env2,
+    };
+    expect(
+      await applyRestore({
+        ...applyOptions,
+        service: svc2,
+        expectedOwnerSessionId: sid("s-2"),
+        currentOwnerSessionId: () => sid("s-2"),
+      }),
+    ).toMatchObject({ reason: "owner-changed" });
+    for (const change of ["owner", "opt-in", "content"]) {
+      let current = sid("s-1");
+      let enabled = true;
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const service = {
+        ...svc2,
+        isEnabled: () => enabled,
+        readBlob: async (hash: string, oid: string) => {
+          started.resolve();
+          await release.promise;
+          return svc2.readBlob(hash, oid);
+        },
+      };
+      const pending = applyRestore({ ...applyOptions, service, currentOwnerSessionId: () => current });
+      await started.promise;
+      if (change === "owner") current = sid("s-2");
+      if (change === "opt-in") enabled = false;
+      if (change === "content") writeFile(repo2, "hard.txt", "newer");
+      release.resolve();
+      expect(await pending).toMatchObject({ ok: false, reason: "partial-failure", restored: [] });
+      expect(fs.readFileSync(path.join(repo2, "hard.txt"), "utf8")).toBe(
+        change === "content" ? "newer" : "after-hard\n",
+      );
+    }
+    p2.preview.dispose();
+
+    // Parser rejection on malformed JSON, tracked symlink exclusion, and win32 path normalization
+    expect(parseCheckpointSummary(null)).toBeNull();
+    expect(parseCheckpointSummary({ id: "x" })).toBeNull();
+    expect(parseCheckpointRecord({ id: "x" })).toBeNull();
+    expect(
+      parseCheckpointRecord({
+        id: "cp-1",
+        workspaceRoot: repo2,
+        workspaceHash: cap2.handle.workspaceHash,
+        sessionId: "s-1",
+        turnId: "t-1",
+        createdAt: 1,
+        lastAccessedAt: 1,
+        promptSnippet: "hi",
+        treeOid: "a".repeat(40),
+        refName: "refs/sgy/checkpoints/cp-1",
+        fileCount: 1,
+        totalBytes: 1,
+        files: { "a.txt": { path: "wrong.txt" } },
+      }),
+    ).toBeNull();
+    expect(
+      parseCheckpointRecord({
+        id: "cp-1",
+        workspaceRoot: repo2,
+        workspaceHash: cap2.handle.workspaceHash,
+        sessionId: "s-1",
+        turnId: "t-1",
+        createdAt: 1,
+        lastAccessedAt: 1,
+        promptSnippet: "hi",
+        treeOid: "a".repeat(40),
+        refName: "refs/sgy/checkpoints/cp-1",
+        fileCount: 0,
+        totalBytes: 0,
+        files: {},
+        postTurn: { recordedAt: 2, files: { "../bad": { existed: true }, "ok.txt": "bad" } },
+      }),
+    ).toBeNull();
+    expect(isSafeRelativeCheckpointPath("/abs/path")).toBe(false);
+    expect(isSafeRelativeCheckpointPath("C:/abs")).toBe(false);
+    expect(withPlatform("win32", () => hashWorkspaceRoot("C:\\Repo\\A"))).toBe(
+      withPlatform("win32", () => hashWorkspaceRoot("c:\\repo\\a")),
+    );
+    await svc2.waitForRestoreOnCheckout(repo2);
+    expect(await svc2.loadCheckpoint(cap2.handle.workspaceHash, "missing")).toBeNull();
+  });
+
+  it.runIf(process.platform === "linux")(
+    "enforces POSIX permissions (0700/0600), executable bits, symlink exclusions, symlink swaps, and hardlink rejections",
+    async () => {
+      const repo = makeTempDir("sgy-cp-posix-repo-");
+      const stateDir = makeTempDir("sgy-cp-posix-state-");
+      const outsideDir = makeTempDir("sgy-cp-posix-outside-");
+      const env = gitEnvFor(repo);
+      initRepo(repo, env);
+
+      writeFile(outsideDir, "victim.txt", "DO NOT TOUCH\n");
+      writeFile(repo, "exec.sh", "#!/bin/sh\necho v1\n");
+      fs.chmodSync(path.join(repo, "exec.sh"), 0o755);
+      writeFile(repo, "swapped.txt", "before-swap\n");
+      writeFile(repo, "hard.txt", "before-hard\n");
+      writeFile(repo, "linkdir/a.txt", "before-linkdir\n");
+      writeFile(repo, "sub/del.txt", "before-sub\n");
+      fs.symlinkSync("exec.sh", path.join(repo, "tracked-link.txt"));
+      commitAll(repo, env);
+
+      fs.symlinkSync(path.join(outsideDir, "victim.txt"), path.join(repo, "untracked-link.txt"));
+      fs.symlinkSync(outsideDir, path.join(repo, "untracked-link-dir"));
+
+      const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });
+      const cap = await svc.captureBeforeTurn({
+        sessionId: sid("s-1"),
+        turnId: "t-posix",
+        cwd: repo,
+        promptText: "posix checks",
+      });
+      expect(cap.kind).toBe("captured");
+      if (cap.kind !== "captured") return;
+
+      const cpDir = path.join(stateDir, "checkpoints", cap.handle.workspaceHash);
+      expect(fs.statSync(path.join(stateDir, "checkpoints")).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(cpDir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(path.join(cpDir, "index.json")).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(path.join(cpDir, "meta", `${cap.handle.checkpointId}.json`)).mode & 0o777).toBe(0o600);
+
+      const rec = await svc.loadCheckpoint(cap.handle.workspaceHash, cap.handle.checkpointId);
+      expect(rec?.files["exec.sh"]?.mode).toBe("100755");
+      expect(rec?.files["tracked-link.txt"]).toBeUndefined();
+      expect(rec?.files["untracked-link.txt"]).toBeUndefined();
+      expect(rec?.files["untracked-link-dir/victim.txt"]).toBeUndefined();
+
+      writeFile(repo, "exec.sh", "#!/bin/sh\necho v2\n");
+      writeFile(repo, "swapped.txt", "after-swap\n");
+      writeFile(repo, "hard.txt", "after-hard\n");
+      writeFile(repo, "linkdir/a.txt", "after-linkdir\n");
+      fs.rmSync(path.join(repo, "sub"), { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, path.join(repo, "sub"));
+
+      await svc.recordPostTurnEvidence({
+        handle: cap.handle,
+        cwd: repo,
+        toolCalls: [
+          {
+            toolCallId: "tc-posix",
+            name: "edit_file",
+            title: "Edit",
+            kind: "edit",
+            status: "completed",
+            locations: [],
+            diffPaths: ["exec.sh", "swapped.txt", "hard.txt", "linkdir/a.txt", "sub/del.txt"],
+          },
+        ],
+      });
+
+      const prev = await previewRestore({
+        service: svc,
+        checkpointId: cap.handle.checkpointId,
+        cwd: repo,
+        ownerSessionId: sid("s-1"),
+        sessions: [],
+        env,
+      });
+      expect(prev.ok).toBe(true);
+      if (!prev.ok) return;
+
+      expect(prev.preview.files.find((f) => f.path === "sub/del.txt")).toMatchObject({
+        confidence: "unsafe",
+        selectable: false,
+      });
+
+      // Swap targets after preview: symlink target, hardlink, and symlinked ancestor dir
+      fs.unlinkSync(path.join(repo, "swapped.txt"));
+      fs.symlinkSync(path.join(outsideDir, "victim.txt"), path.join(repo, "swapped.txt"));
+      fs.linkSync(path.join(repo, "hard.txt"), path.join(repo, "hard-alias.txt"));
+      fs.rmSync(path.join(repo, "linkdir"), { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, path.join(repo, "linkdir"));
+
+      const applied = await applyRestore({
+        service: svc,
+        preview: prev.preview,
+        selectedPaths: ["exec.sh", "swapped.txt", "hard.txt", "linkdir/a.txt"],
+        cwd: repo,
+        expectedOwnerSessionId: sid("s-1"),
+        currentOwnerSessionId: () => sid("s-1"),
+        sessions: () => [],
+        env,
+      });
+      prev.preview.dispose();
+
+      expect(applied.ok).toBe(false);
+      expect(applied.restored).toEqual(["exec.sh"]);
+      expect(applied.failed.map((f) => f.path)).toEqual(["swapped.txt", "hard.txt", "linkdir/a.txt"]);
+      expect(fs.readFileSync(path.join(repo, "exec.sh"), "utf8")).toBe("#!/bin/sh\necho v1\n");
+      expect(fs.statSync(path.join(repo, "exec.sh")).mode & 0o111).not.toBe(0);
+      expect(fs.readFileSync(path.join(outsideDir, "victim.txt"), "utf8")).toBe("DO NOT TOUCH\n");
+    },
+  );
 });

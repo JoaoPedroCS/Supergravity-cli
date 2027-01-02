@@ -46,6 +46,7 @@ import { gitEnvFor, isPosix } from "../helpers/env.js";
 import { execFileSync } from "node:child_process";
 import { default as chalk } from "chalk";
 import { createLocalHistoryStore, loadPromptHistory } from "../../src/store/local-history.js";
+import { createCheckpointService } from "../../src/git/checkpoints.js";
 import { errorMessage } from "../../src/util/guards.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { COLOR_SGR, renderTty } from "../helpers/ui.js";
@@ -84,7 +85,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     appOverrides: Partial<AppProps> = {},
     opts: { createInitial?: boolean } = {},
   ) {
-    const { server, store, client } = createConnectedClient(handlers);
+    const { server, store, client } = createConnectedClient(handlers, {
+      ...(appOverrides.checkpointService ? { checkpointService: appOverrides.checkpointService } : {}),
+    });
     stopClients.push(async () => {
       await client.stop();
       expect(server.invariantErrors).toEqual([]);
@@ -6797,6 +6800,150 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await writeKeys(instance, ["X", "\r"]);
       await waitForFast(() => expect(server.prompts).toHaveLength(4));
       expect(server.prompts[3]!.prompt).toEqual([{ type: "text", text: `aXb${tenLines}` }]);
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it.runIf(process.platform === "linux")("drives /restore end-to-end without ACP calls on restore", async () => {
+      const repo = mkTemp("sg-e2e-restore-repo-");
+      const stateDir = mkTemp("sg-e2e-restore-state-");
+      const env = gitEnvFor(repo);
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, env });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repo, env });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo, env });
+      fs.writeFileSync(path.join(repo, "demo.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["add", "-A"], { cwd: repo, env });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, env });
+
+      const configStore = createInMemoryConfigStore();
+      const checkpointService = createCheckpointService({
+        isEnabled: () => configStore.get().fileCheckpoints,
+        stateDir,
+        env,
+      });
+
+      const { instance, server } = await mountRealApp(
+        {
+          onSessionPrompt(msg, child) {
+            const sessionId = (msg.params as { sessionId: string }).sessionId;
+            fs.writeFileSync(path.join(repo, "demo.ts"), "export const x = 2;\n", "utf8");
+            child.notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-demo-1",
+                title: "Edit demo.ts",
+                kind: "edit",
+                status: "completed",
+                content: [
+                  {
+                    type: "diff",
+                    path: path.join(repo, "demo.ts"),
+                    oldText: "export const x = 1;\n",
+                    newText: "export const x = 2;\n",
+                  },
+                ],
+              },
+            });
+            child.notify("session/update", {
+              sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Updated demo.ts." } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          },
+        },
+        {
+          workspaceRoot: wsRoot(repo),
+          launchFolder: absPath(repo),
+          localConfigStore: configStore,
+          checkpointService,
+        },
+      );
+
+      // 1. Off by default: /restore guides user to /config set fileCheckpoints on
+      const reqCountBeforeOff = server.requests.length;
+      await typeAndSubmit(instance, "/restore");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("File checkpoints are off") && f.includes("/config set fileCheckpoints on"),
+      );
+      expect(server.requests.length).toBe(reqCountBeforeOff);
+      await writeKeys(instance, ["\u001b"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => !f.includes("File checkpoints are off"),
+      );
+
+      // 2. Enable opt-in via /config set fileCheckpoints on and run a real turn
+      await typeAndSubmit(instance, "/config set fileCheckpoints on");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Set fileCheckpoints = true"),
+      );
+      await typeAndSubmit(instance, "bump demo constant");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Updated demo.ts."),
+      );
+      expect(fs.readFileSync(path.join(repo, "demo.ts"), "utf8")).toBe("export const x = 2;\n");
+
+      // 3. Open /restore -> preview -> Cancel-focused confirm -> apply -> ZERO ACP requests
+      const reqCountBeforeRestore = server.requests.length;
+      await typeAndSubmit(instance, "/restore");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("bump demo constant") && f.includes("1 changed"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("[x] MOD demo.ts"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("[Cancel]  Restore 1 file"),
+      );
+      await writeKeys(instance, ["\u001b[C"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("[Restore 1 file]"),
+      );
+      await writeKeys(instance, ["\r"]);
+      await waitForFast(() =>
+        expect(fs.readFileSync(path.join(repo, "demo.ts"), "utf8")).toBe("export const x = 1;\n"),
+      );
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Restored 1 local file") && f.includes("Updated demo.ts.") && !f.includes("Restore preview"),
+      );
+      await act(async () => {});
+
+      // 4. Reopen /restore -> working tree already matches checkpoint; zero ACP calls sent during whole restore flow
+      await typeAndSubmit(instance, "/restore");
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Restore local files") && f.includes("1 changed"),
+      );
+      await act(async () => {});
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Working tree already matches this checkpoint"),
+      );
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Restore local files") && f.includes("1 changed"),
+      );
+      const scan = vi.spyOn(checkpointService, "enumerateWorkspace").mockResolvedValueOnce(null);
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Incomplete tool evidence"),
+      );
+      expect(instance.lastFrame()).not.toContain("Working tree already matches");
+      scan.mockRestore();
+      expect(server.requests.length).toBe(reqCountBeforeRestore);
       expect(server.invariantErrors).toEqual([]);
     });
   });

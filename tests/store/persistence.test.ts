@@ -83,6 +83,7 @@ const CONFIG_DEFAULTS: LocalConfig = {
   colorblind: false,
   showHints: true,
   sharedCheckoutWarning: true,
+  fileCheckpoints: false,
   fileIcons: "unicode",
   chatDetail: "detailed",
   defaultMode: "auto",
@@ -361,6 +362,14 @@ describe("local-config", () => {
       valid: false,
       stored: false,
       invalid: ["false", 0, null],
+    },
+    {
+      field: "fileCheckpoints",
+      setter: "setFileCheckpoints",
+      def: false,
+      valid: true,
+      stored: true,
+      invalid: ["true", 1, null],
     },
     { field: "stickyHeader", setter: "setStickyHeader", def: true, valid: false, stored: false, invalid: ["nope"] },
     {

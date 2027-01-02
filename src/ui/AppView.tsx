@@ -149,6 +149,8 @@ export function AppView({
         agentInfo={agentMeta.agentInfo}
         accountTier={agentMeta.accountTier}
         localHistoryStore={ctx.localHistoryStore}
+        checkpointService={ctx.checkpointService}
+        onRestoreNotice={ctx.showStatusNotice}
         agentsDraftBinding={ctx.agentsDraftBinding}
         agentsStashRef={ctx.agentsStashRef}
         appendText={(text) => ctx.promptInputRef.current?.appendText?.(text) ?? false}

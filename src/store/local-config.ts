@@ -92,6 +92,7 @@ export interface LocalConfig {
   colorblind: boolean;
   showHints: boolean;
   sharedCheckoutWarning: boolean;
+  fileCheckpoints: boolean;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   defaultModel?: string;
@@ -233,6 +234,7 @@ const FIELDS = {
   },
   showHints: { default: true, parse: bool },
   sharedCheckoutWarning: { default: true, parse: bool },
+  fileCheckpoints: { default: false, parse: bool },
   colorblind: { default: false, parse: bool },
   fileIcons: {
     default: "unicode" as FileIconMode,
@@ -270,6 +272,7 @@ export interface LocalConfigStore {
   setChrome(chrome: Chrome): LocalConfig;
   setTheme?(theme: ThemePreference): LocalConfig;
   setColorblind?(colorblind: boolean): LocalConfig;
+  setFileCheckpoints?(enabled: boolean): LocalConfig;
   setFileIcons(mode: FileIconMode): LocalConfig;
   setChatDetail(detail: ChatDetail): LocalConfig;
   setAutoCompactOverride(override: string | undefined): LocalConfig;
@@ -294,6 +297,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     showHints: FIELDS.showHints.parse(raw.showHints) ?? FIELDS.showHints.default,
     sharedCheckoutWarning:
       FIELDS.sharedCheckoutWarning.parse(raw.sharedCheckoutWarning) ?? FIELDS.sharedCheckoutWarning.default,
+    fileCheckpoints: FIELDS.fileCheckpoints.parse(raw.fileCheckpoints) ?? FIELDS.fileCheckpoints.default,
     colorblind: FIELDS.colorblind.parse(raw.colorblind) ?? FIELDS.colorblind.default,
     fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
@@ -319,6 +323,7 @@ function resolveRequiredField<
     | "colorblind"
     | "showHints"
     | "sharedCheckoutWarning"
+    | "fileCheckpoints"
     | "fileIcons"
     | "chatDetail"
     | "defaultMode",
@@ -374,6 +379,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     theme: resolveRequiredField("theme", base, patch),
     showHints: resolveRequiredField("showHints", base, patch),
     sharedCheckoutWarning: resolveRequiredField("sharedCheckoutWarning", base, patch),
+    fileCheckpoints: resolveRequiredField("fileCheckpoints", base, patch),
     colorblind: resolveRequiredField("colorblind", base, patch),
     fileIcons: resolveRequiredField("fileIcons", base, patch),
     chatDetail: resolveRequiredField("chatDetail", base, patch),
@@ -449,6 +455,7 @@ function buildConfigStore(
     setChrome: (chrome) => update({ chrome }),
     setTheme: (theme) => update({ theme }),
     setColorblind: (colorblind) => update({ colorblind }),
+    setFileCheckpoints: (fileCheckpoints) => update({ fileCheckpoints }),
     setFileIcons: (fileIcons) => update({ fileIcons }),
     setChatDetail: (chatDetail) => update({ chatDetail }),
     setAutoCompactOverride: (autoCompactOverride) => update({ autoCompactOverride }),

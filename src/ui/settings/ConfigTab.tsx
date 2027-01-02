@@ -77,6 +77,7 @@ export interface ConfigSettingRow {
     | "colorblind"
     | "showHints"
     | "sharedCheckoutWarning"
+    | "fileCheckpoints"
     | "fileicons"
     | "chatdetail"
     | "autocompact"
@@ -233,6 +234,13 @@ export function buildConfigRows(
       value: localConfig.sharedCheckoutWarning ? "on" : "off",
       note: "Warn in Agents view when another session runs in the same checkout",
       searchText: "shared checkout warning agents worktree",
+    },
+    {
+      id: "fileCheckpoints",
+      label: "File checkpoints",
+      value: localConfig.fileCheckpoints ? "on" : "off",
+      note: "Save local file snapshots before turns for /restore",
+      searchText: "file checkpoints restore snapshot backup local",
     },
     {
       id: "orchestrator",

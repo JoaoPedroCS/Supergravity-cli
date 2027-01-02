@@ -456,6 +456,7 @@ export function createConnectedClient(
     ...(options.orchestratorTaskLimits !== undefined ? { orchestratorTaskLimits: options.orchestratorTaskLimits } : {}),
     ...(options.onBridgeEvent !== undefined ? { onBridgeEvent: options.onBridgeEvent } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.checkpointService !== undefined ? { checkpointService: options.checkpointService } : {}),
     ...(options.onInvariantViolation !== undefined ? { onInvariantViolation: options.onInvariantViolation } : {}),
   });
   return { server, store, client };

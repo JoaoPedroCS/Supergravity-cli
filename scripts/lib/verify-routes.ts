@@ -159,6 +159,7 @@ const LAYOUT_UI_FILES = new Set([
   "src/ui/ActivityDock.tsx",
   "src/ui/QueuedPrompts.tsx",
   "src/ui/DiffOverlay.tsx",
+  "src/ui/RestoreOverlay.tsx",
   "src/ui/PermissionModal.tsx",
   "src/ui/AskQuestionPicker.tsx",
   "src/ui/CopyPicker.tsx",

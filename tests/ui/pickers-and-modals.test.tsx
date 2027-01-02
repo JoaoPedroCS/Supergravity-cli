@@ -45,6 +45,10 @@ import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { ContextPanel } from "../../src/ui/ContextPanel.js";
 import { buildDiffDocument, buildSplitDiffDocument } from "../../src/ui/diff-view.js";
 import { resolveModelTheme } from "../../src/ui/theme.js";
+import { RestoreOverlay } from "../../src/ui/RestoreOverlay.js";
+import { createCheckpointService, type CheckpointService } from "../../src/git/checkpoints.js";
+import { execFileSync } from "node:child_process";
+import { gitEnvFor, isPosix } from "../helpers/env.js";
 import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
 import { SCROLLBAR_THUMB_CHAR, SCROLLBAR_TRACK_CHAR } from "../../src/ui/Scrollbar.js";
 import { ToolCallViewer } from "../../src/ui/ToolCallViewer.js";
@@ -446,6 +450,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     colorblind: false,
     showHints: true,
     sharedCheckoutWarning: true,
+    fileCheckpoints: false,
   };
   return {
     initialTab: "status",
@@ -2169,6 +2174,7 @@ describe("<SettingsModal />", () => {
     colorblind: false,
     showHints: true,
     sharedCheckoutWarning: true,
+    fileCheckpoints: false,
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
@@ -4317,6 +4323,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
           colorblind: false,
           showHints: true,
           sharedCheckoutWarning: true,
+          fileCheckpoints: false,
         },
       });
       let instance!: ReturnType<typeof render>;
@@ -4346,6 +4353,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
         colorblind: false,
         showHints: true,
         sharedCheckoutWarning: true,
+        fileCheckpoints: false,
       },
     });
     let instance!: ReturnType<typeof render>;
@@ -4370,6 +4378,24 @@ describe("SettingsModal Config tab keys in one chunk", () => {
       });
     }
     expect(props.onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: "300K" });
+  });
+
+  it("filters and toggles File checkpoints in Settings > Config", async () => {
+    const props = makeProps({ initialTab: "config" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    await act(async () => {
+      instance.stdin.write("/file checkpoints");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("File checkpoints:");
+    expect(frame).toContain("off");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ fileCheckpoints: true });
   });
 });
 
@@ -5553,5 +5579,567 @@ describe("pager scrollbars in ToolCallViewer and DiffOverlay", () => {
     expect(onQuote).toHaveBeenCalledTimes(1);
 
     await viewer.unmount();
+  });
+});
+
+describe("<RestoreOverlay />", () => {
+  const dirs: string[] = [];
+  const mkTmp = (prefix: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  function makeRepo(): { repo: string; env: NodeJS.ProcessEnv } {
+    const repo = mkTmp("sgy-restore-ui-repo-");
+    const env = gitEnvFor(repo);
+    execFileSync("git", ["init", "-b", "main"], { cwd: repo, env });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo, env });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo, env });
+    fs.writeFileSync(path.join(repo, "a.txt"), "before-a\n", "utf8");
+    fs.writeFileSync(path.join(repo, "b.txt"), "before-b\n", "utf8");
+    execFileSync("git", ["add", "-A"], { cwd: repo, env });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo, env });
+    return { repo, env };
+  }
+
+  it("shows opt-in instructions when off, handles empty list and non-Git folder, and closes on Esc", async () => {
+    const { repo, env } = makeRepo();
+    const nonGit = mkTmp("sgy-restore-ui-nongit-");
+    const stateDir = mkTmp("sgy-restore-ui-state-");
+    const store = new SessionStore();
+    const s1 = sid("s-1");
+    store.upsertSession(createSessionState(s1, absPath(repo)));
+    store.setActiveSession(s1);
+
+    const onClose = vi.fn();
+    const offView = await renderTty(
+      React.createElement(RestoreOverlay, {
+        enabled: false,
+        folder: repo,
+        sessionId: s1,
+        store,
+        columns: 90,
+        maxHeightRows: 18,
+        instanceId: 1,
+        onClose,
+      }),
+    );
+    await waitForFrame(
+      offView.getLastFrame,
+      (f) => f.includes("File checkpoints are off") && f.includes("/config set fileCheckpoints on"),
+    );
+    expect(offView.getLastFrame()).toContain("Settings > Config");
+    expect(offView.getLastFrame()).toContain("Local files only");
+    await pressEsc(offView.stdin);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await offView.unmount();
+
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });
+    const emptyView = await renderTty(
+      React.createElement(RestoreOverlay, {
+        enabled: true,
+        checkpointService: svc,
+        folder: repo,
+        sessionId: s1,
+        store,
+        columns: 90,
+        maxHeightRows: 18,
+        instanceId: 2,
+        onClose: vi.fn(),
+      }),
+    );
+    await waitForFrame(emptyView.getLastFrame, (f) => f.includes("No checkpoints captured"));
+    await emptyView.unmount();
+
+    const nonGitView = await renderTty(
+      React.createElement(RestoreOverlay, {
+        enabled: true,
+        checkpointService: svc,
+        folder: nonGit,
+        sessionId: s1,
+        store,
+        columns: 40,
+        maxHeightRows: 12,
+        instanceId: 3,
+        onClose: vi.fn(),
+      }),
+    );
+    await waitForFrame(nonGitView.getLastFrame, (f) => f.includes("Not a Git repository"));
+    await nonGitView.unmount();
+  });
+
+  it.runIf(process.platform === "linux").each(["replace", "apply"])(
+    "uses the focused row for same-chunk selection and checks overlay ownership during a held read (%s)",
+    async (action) => {
+      const { repo, env } = makeRepo();
+      const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-restore-read-"), env });
+      const store = new SessionStore();
+      const sessionId = sid("s-1");
+      store.upsertSession(createSessionState(sessionId, absPath(repo)));
+      store.setActiveSession(sessionId);
+      const cap = await svc.captureBeforeTurn({ sessionId, turnId: "t", cwd: repo, promptText: "change both" });
+      if (cap.kind !== "captured") throw new Error(cap.kind);
+      for (const name of ["a", "b"]) fs.writeFileSync(path.join(repo, name + ".txt"), "after-" + name + "\n");
+      await svc.recordPostTurnEvidence({
+        handle: cap.handle,
+        cwd: repo,
+        stopReason: "end_turn",
+        toolCalls: [
+          {
+            toolCallId: "edit",
+            name: "edit_file",
+            title: "Edit",
+            kind: "edit",
+            status: "completed",
+            locations: [],
+            diffs: ["a", "b"].map((name) => ({
+              path: name + ".txt",
+              oldText: "before-" + name + "\n",
+              newText: "after-" + name + "\n",
+            })),
+          },
+        ],
+      });
+      const onClose = vi.fn();
+      const overlay = (instanceId: number) =>
+        React.createElement(RestoreOverlay, {
+          enabled: true,
+          checkpointService: svc,
+          folder: repo,
+          sessionId,
+          store,
+          columns: 110,
+          maxHeightRows: 20,
+          instanceId,
+          onClose,
+        });
+      const view = await renderTty(overlay(1), { columns: 110, rows: 24 });
+      const press = async (keys: string) =>
+        act(async () => {
+          view.stdin.write(keys);
+        });
+      await waitForFrame(view.getLastFrame, (f) => f.includes("change both"));
+      await press("\r");
+      await waitForFrame(view.getLastFrame, (f) => f.includes("[x] MOD b.txt"));
+      if (action === "apply") {
+        await press("\x1b[1;5B\x1b[13;5u ");
+        await waitForFrame(view.getLastFrame, (f) => f.includes("[ ] MOD a.txt") && f.includes("[x] MOD b.txt"));
+        await press(" ");
+        await press("\x1b[B ");
+        await waitForFrame(view.getLastFrame, (f) => f.includes("[x] MOD a.txt") && f.includes("[ ] MOD b.txt"));
+      }
+      const count = action === "apply" ? 1 : 2;
+      await press("\r");
+      await waitForFrame(view.getLastFrame, (f) => f.includes(`[Cancel]  Restore ${count}`));
+      await press("\x1b[C");
+      await waitForFrame(view.getLastFrame, (f) => f.includes(`[Restore ${count}`));
+      const held = Promise.withResolvers<void>();
+      const read = svc.readBlob;
+      const spy = vi.spyOn(svc, "readBlob").mockImplementationOnce(async (...args) => {
+        await held.promise;
+        return read(...args);
+      });
+      await press("\r");
+      await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+      if (action === "replace")
+        await act(async () => {
+          view.rerender(overlay(2));
+        });
+      held.resolve();
+      await svc.waitForRestoreOnCheckout(repo);
+      expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe(action === "apply" ? "before-a\n" : "after-a\n");
+      expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("after-b\n");
+      expect(onClose).toHaveBeenCalledTimes(action === "apply" ? 1 : 0);
+      await view.unmount();
+    },
+  );
+
+  it.runIf(process.platform === "linux")("confirms selection and refreshes blocked or stale previews", async () => {
+    const { repo, env } = makeRepo();
+    const stateDir = mkTmp("sgy-restore-ui-flow-");
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });
+    const store = new SessionStore();
+    const s1 = sid("s-1");
+    store.upsertSession(createSessionState(s1, absPath(repo)));
+    store.setActiveSession(s1);
+
+    const cap = await svc.captureBeforeTurn({
+      sessionId: s1,
+      turnId: "t-1",
+      cwd: repo,
+      promptText: "refactor a and b",
+    });
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+
+    fs.writeFileSync(path.join(repo, "a.txt"), "after-a\n", "utf8");
+    fs.writeFileSync(path.join(repo, "b.txt"), "after-b\n", "utf8");
+    await svc.recordPostTurnEvidence({
+      handle: cap.handle,
+      cwd: repo,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [
+            { path: "a.txt", oldText: "before-a\n", newText: "after-a\n" },
+            { path: "b.txt", oldText: "before-b\n", newText: "after-b\n" },
+          ],
+        },
+      ],
+    });
+
+    // Busy builder on same checkout blocks restore
+    const b1 = sid("b-1");
+    store.upsertSession({
+      ...createSessionState(b1, absPath(repo)),
+      status: "working",
+      role: "builder",
+      parentSessionId: s1,
+      title: "Active Builder",
+    });
+
+    const onClose = vi.fn();
+    const onComplete = vi.fn();
+    const view = await renderTty(
+      React.createElement(RestoreOverlay, {
+        enabled: true,
+        checkpointService: svc,
+        folder: repo,
+        sessionId: s1,
+        store,
+        columns: 110,
+        maxHeightRows: 20,
+        instanceId: 10,
+        onComplete,
+        onClose,
+      }),
+      { columns: 110, rows: 24 },
+    );
+    await waitForFrame(view.getLastFrame, (f) => f.includes("refactor a and b") && f.includes("2 changed"));
+
+    // Open preview -> sees blocking builder
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("Active Builder (builder)") && f.includes("[x] MOD a.txt"));
+
+    // Enter while blocked does NOT open confirm or write files
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await flushMicrotasks();
+    expect(view.getLastFrame()).not.toContain("[Cancel]");
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("after-a\n");
+
+    // Clear busy builder and refresh preview with r
+    store.removeSession(b1);
+    await act(async () => {
+      view.stdin.write("r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => !f.includes("Active Builder") && f.includes("[x] MOD a.txt"));
+
+    // Deselect a.txt with Space -> only b.txt remains selected
+    await act(async () => {
+      view.stdin.write(" ");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[ ] MOD a.txt") && f.includes("[x] MOD b.txt"));
+
+    // Same-chunk Enter+Right+Enter MUST stop at Cancel-focused confirmation and NOT restore!
+    await act(async () => {
+      view.stdin.write("\r\u001b[C\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[Cancel]  Restore 1 file"));
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("after-b\n");
+
+    // Default Enter on Cancel-focused confirmation cancels without modifying disk
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => !f.includes("[Cancel]"));
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("after-b\n");
+
+    // Modify b.txt externally AFTER preview -> confirm fails stale check with refresh prompt
+    fs.writeFileSync(path.join(repo, "b.txt"), "stale-edit\n", "utf8");
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[Cancel]  Restore 1 file"));
+    await act(async () => {
+      view.stdin.write("\u001b[C");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[Restore 1 file]"));
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("File changed after preview") && f.includes("press r"));
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("stale-edit\n");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Refresh with r -> a.txt is still proven [x], b.txt is now unselected [ ] (Modified after turn ended)
+    await act(async () => {
+      view.stdin.write("r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[x] MOD a.txt") && f.includes("[ ] MOD b.txt"));
+
+    // Confirm restoring a.txt -> succeeds and closes
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[Cancel]  Restore 1 file"));
+    await act(async () => {
+      view.stdin.write("\u001b[C");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[Restore 1 file]"));
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onComplete).toHaveBeenCalledWith(expect.stringMatching(/Restored 1 local file/));
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("before-a\n");
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("stale-edit\n");
+    await view.unmount();
+  });
+
+  it("handles list navigation, back/close keys, error states, DEL/ADD/binary/unsafe rows, and empty-selection guard", async () => {
+    const { repo, env } = makeRepo();
+    const stateDir = mkTmp("sgy-restore-ui-edges-");
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });
+    const store = new SessionStore();
+    const s1 = sid("s-1");
+    store.upsertSession(createSessionState(s1, absPath(repo)));
+    store.setActiveSession(s1);
+
+    fs.writeFileSync(path.join(repo, "bin.dat"), Buffer.from([0, 1, 2, 3]));
+    fs.writeFileSync(path.join(repo, "gone.txt"), "to-delete\n", "utf8");
+    const cap1 = await svc.captureBeforeTurn({
+      sessionId: s1,
+      turnId: "t-1",
+      cwd: repo,
+      promptText: "first checkpoint",
+    });
+    expect(cap1.kind).toBe("captured");
+    if (cap1.kind !== "captured") return;
+
+    fs.writeFileSync(path.join(repo, "bin.dat"), Buffer.from([0, 9, 8, 7]));
+    fs.unlinkSync(path.join(repo, "gone.txt"));
+    fs.writeFileSync(path.join(repo, "added.txt"), "new-file\n", "utf8");
+    await svc.recordPostTurnEvidence({
+      handle: cap1.handle,
+      cwd: repo,
+      stopReason: "end_turn",
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "edit_file",
+          title: "Edit",
+          kind: "edit",
+          status: "completed",
+          locations: [],
+          diffs: [{ path: "added.txt", oldText: null, newText: "new-file\n" }],
+        },
+      ],
+    });
+
+    const cap2 = await svc.captureBeforeTurn({
+      sessionId: s1,
+      turnId: "t-2",
+      cwd: repo,
+      promptText: "second checkpoint",
+    });
+    expect(cap2.kind).toBe("captured");
+    if (cap2.kind !== "captured") return;
+    await svc.recordPostTurnEvidence({ handle: cap2.handle, cwd: repo, stopReason: "end_turn", toolCalls: [] });
+
+    const onClose = vi.fn();
+    const view = await renderTty(
+      React.createElement(RestoreOverlay, {
+        enabled: true,
+        checkpointService: svc,
+        folder: repo,
+        sessionId: s1,
+        store,
+        columns: 110,
+        maxHeightRows: 22,
+        instanceId: 20,
+        onClose,
+      }),
+      { columns: 110, rows: 24 },
+    );
+    await waitForFrame(view.getLastFrame, (f) => f.includes("second checkpoint") && f.includes("first checkpoint"));
+
+    await act(async () => {
+      view.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      view.stdin.write("\u001b[A");
+    });
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("Working tree already matches"));
+
+    await act(async () => {
+      view.stdin.write("\u001b[D");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("first checkpoint"));
+
+    await act(async () => {
+      view.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(
+      view.getLastFrame,
+      (f) => f.includes("DEL added.txt") && f.includes("binary") && f.includes("ADD gone.txt"),
+    );
+
+    await act(async () => {
+      view.stdin.write("\u001b[B");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("Binary file"));
+    await act(async () => {
+      view.stdin.write("\u001b[A");
+    });
+    await act(async () => {
+      view.stdin.write(" ");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[ ] DEL added.txt"));
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("Select at least one file with Space"));
+
+    await act(async () => {
+      view.stdin.write(" ");
+    });
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[Cancel]  Restore 1 file"));
+    await act(async () => {
+      view.stdin.write("\t");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[Restore 1 file]"));
+    await pressEsc(view.stdin);
+    await waitForFrame(view.getLastFrame, (f) => !f.includes("[Restore 1 file]"));
+
+    await pressEsc(view.stdin);
+    await waitForFrame(view.getLastFrame, (f) => f.includes("second checkpoint"));
+
+    await act(async () => {
+      view.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("DEL added.txt"));
+    await act(async () => {
+      view.stdin.write("q");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await view.unmount();
+
+    const failingSvc: CheckpointService = {
+      ...svc,
+      listCheckpoints: async () => {
+        throw new Error("list failed");
+      },
+    };
+    const errListView = await renderTty(
+      React.createElement(RestoreOverlay, {
+        enabled: true,
+        checkpointService: failingSvc,
+        folder: repo,
+        sessionId: s1,
+        store,
+        columns: 90,
+        maxHeightRows: 18,
+        instanceId: 21,
+        onClose: vi.fn(),
+      }),
+    );
+    await waitForFrame(errListView.getLastFrame, (f) => f.includes("list failed"));
+    await errListView.unmount();
+
+    const badPreviewSvc: CheckpointService = {
+      ...svc,
+      loadCheckpoint: async () => null,
+    };
+    const errPreviewView = await renderTty(
+      React.createElement(RestoreOverlay, {
+        enabled: true,
+        checkpointService: badPreviewSvc,
+        folder: repo,
+        sessionId: s1,
+        store,
+        columns: 90,
+        maxHeightRows: 18,
+        instanceId: 22,
+        onClose: vi.fn(),
+      }),
+    );
+    await waitForFrame(errPreviewView.getLastFrame, (f) => f.includes("second checkpoint"));
+    await act(async () => {
+      errPreviewView.stdin.write("\r");
+    });
+    await waitForFrame(errPreviewView.getLastFrame, (f) => f.includes("Checkpoint not found or already pruned."));
+    await errPreviewView.unmount();
+  });
+
+  it.runIf(isPosix)("marks symlink targets unsafe and shows reason on Space", async () => {
+    const { repo, env } = makeRepo();
+    const stateDir = mkTmp("sgy-restore-ui-symlink-");
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir, env });
+    const store = new SessionStore();
+    const s1 = sid("s-1");
+    store.upsertSession(createSessionState(s1, absPath(repo)));
+    store.setActiveSession(s1);
+
+    const cap = await svc.captureBeforeTurn({
+      sessionId: s1,
+      turnId: "t-sym",
+      cwd: repo,
+      promptText: "symlink case",
+    });
+    expect(cap.kind).toBe("captured");
+    if (cap.kind !== "captured") return;
+    fs.unlinkSync(path.join(repo, "a.txt"));
+    fs.symlinkSync(path.join(repo, "b.txt"), path.join(repo, "a.txt"));
+
+    const view = await renderTty(
+      React.createElement(RestoreOverlay, {
+        enabled: true,
+        checkpointService: svc,
+        folder: repo,
+        sessionId: s1,
+        store,
+        columns: 110,
+        maxHeightRows: 22,
+        instanceId: 23,
+        onClose: vi.fn(),
+      }),
+      { columns: 110, rows: 24 },
+    );
+    await waitForFrame(view.getLastFrame, (f) => f.includes("symlink case"));
+    await act(async () => {
+      view.stdin.write("\r");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("[!]") && f.includes("a.txt") && f.includes("unsafe"));
+    await act(async () => {
+      view.stdin.write(" ");
+    });
+    await waitForFrame(view.getLastFrame, (f) => f.includes("Target is a symlink"));
+    await view.unmount();
   });
 });

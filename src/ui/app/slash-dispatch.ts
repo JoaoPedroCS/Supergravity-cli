@@ -414,6 +414,7 @@ function formatConfigValue(localConfig: LocalConfig | undefined, key: ConfigKey)
   if (key === "theme") return localConfig?.theme ?? "auto";
   if (key === "colorblind") return String(localConfig?.colorblind ?? false);
   if (key === "sharedCheckoutWarning") return String(localConfig?.sharedCheckoutWarning ?? true);
+  if (key === "fileCheckpoints") return String(localConfig?.fileCheckpoints ?? false);
   const orch = resolveOrchestratorConfig(localConfig ?? {});
   switch (key) {
     case "orchestrator.enabled":
@@ -531,6 +532,11 @@ function parseConfigSetPatch(
     if (val === undefined) return { error: "sharedCheckoutWarning expects true|false|on|off" };
     return { patch: { sharedCheckoutWarning: val }, formatted: String(val) };
   }
+  if (key === "fileCheckpoints") {
+    const val = parseConfigBoolean(rawValue);
+    if (val === undefined) return { error: "fileCheckpoints expects true|false|on|off" };
+    return { patch: { fileCheckpoints: val }, formatted: String(val) };
+  }
   const orch = parseOrchestratorSetPatch(key, rawValue, availableModelIds);
   if ("error" in orch) return orch;
   return {
@@ -603,6 +609,7 @@ const restartHandler: SessionlessSlashHandler = (ctx) => {
 };
 
 export const DIFF_USAGE = "Usage: /diff [ref]";
+export const RESTORE_USAGE = "Usage: /restore (takes no arguments)";
 export const DOCTOR_USAGE = "Usage: /doctor (takes no arguments)";
 export const VIEW_USAGE = "Usage: /view (the newest tool call with hidden content; [ and ] move between calls)";
 export const SCROLLBACK_USAGE = "Usage: /scrollback (takes no arguments)";
@@ -774,6 +781,14 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
     const baseRef = args.trim();
     if (/\s/.test(baseRef)) ctx.setBannerError(DIFF_USAGE);
     else ctx.openOverlay({ kind: "diff", ...(baseRef ? { baseRef } : {}) });
+  },
+  restore: (ctx, args) => {
+    if (args.trim().length > 0) {
+      ctx.setBannerError(RESTORE_USAGE);
+      return;
+    }
+    ctx.setBannerError(null);
+    ctx.openOverlay({ kind: "restore" });
   },
   rename: renameHandler,
   color: colorHandler,
