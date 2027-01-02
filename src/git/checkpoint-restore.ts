@@ -1,7 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
 import { isOmitted, isCheckpointId } from "./checkpoint-fs.js";
 import { writeCheckpointFile } from "./checkpoint-write.js";
 import { readCheckout } from "../acp/git-checkout.js";
@@ -12,13 +11,11 @@ import type { SessionState, SessionStatus } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines, type CollapsedDiffOp } from "../util/diff.js";
 import { errorMessage } from "../util/guards.js";
 import {
-  checkAncestorsStatus,
   isSafeRelativeCheckpointPath,
   normalizeRootKey,
-  readSafeRegularFile,
+  readWorkspaceFile,
   scrubDiscoveryGitEnv,
   resolveCheckoutMembership,
-  type AncestorStatus,
   type CheckpointFileEntry,
   type CheckpointFileMode,
   type CheckpointRecord,
@@ -135,16 +132,6 @@ export type ApplyRestoreResult =
     };
 
 const MAX_PREVIEW_OPS = 200;
-
-async function safeLstat(target: string): Promise<fs.Stats | null> {
-  try {
-    return await fs.promises.lstat(target);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
-}
 
 async function safeRealpath(target: string): Promise<string | null> {
   try {
@@ -308,7 +295,6 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
     let scanIncomplete = !enumerated || enumerated.truncated || overlaps.incomplete;
     let remaining = service.limits.maxTotalBytes;
     let blobBudget = service.limits.maxTotalBytes;
-    const ancestorCache = new Map<string, AncestorStatus>();
     const files: RestorePreviewFile[] = [];
 
     for (const relPath of candidatePaths.slice(0, service.limits.maxFiles)) {
@@ -320,42 +306,16 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
       const pre = record.files[relPath];
       const post = record.postTurn?.files[relPath];
       if (!pre && (!post?.existed || post.source !== "tool_diff")) continue;
-      const fullPath = path.join(key.root, ...relPath.split("/"));
-
-      const ancestorStatus = await checkAncestorsStatus(key.root, relPath, ancestorCache);
-      const lstat = ancestorStatus === "clean" ? await safeLstat(fullPath) : null;
-
-      let currentKind: "missing" | "file" | "unsafe" | "too-large" = "missing";
-      let currentFile: { bytes: Buffer; mode: CheckpointFileMode; permissions: number; sha256: string } | null = null;
-      let unsafeReason = "";
-
-      if (ancestorStatus === "unsafe") {
-        currentKind = "unsafe";
-        unsafeReason = "Unsafe ancestor directory (symlink or nested repository)";
-      } else if (ancestorStatus === "missing" || lstat === null) {
-        currentKind = "missing";
-      } else if (lstat.isSymbolicLink() || !lstat.isFile()) {
-        currentKind = "unsafe";
-        unsafeReason = lstat.isSymbolicLink() ? "Target is a symlink" : "Target is not a regular file";
-      } else {
-        const readRes = await readSafeRegularFile(
-          fullPath,
-          Math.min(remaining, service.limits.maxFileBytes),
-          stageModes?.get(relPath),
-        );
-        if (readRes === "too-large") {
-          scanIncomplete = true;
-          currentKind = "too-large";
-          unsafeReason = "Current file exceeds size limit";
-        } else if (readRes === "skip") {
-          currentKind = "unsafe";
-          unsafeReason = "Target changed or is not a safe regular file";
-        } else {
-          currentKind = "file";
-          remaining -= readRes.bytes.length;
-          currentFile = readRes;
-        }
-      }
+      const read = await readWorkspaceFile(
+        key.root,
+        relPath,
+        Math.min(remaining, service.limits.maxFileBytes),
+        stageModes?.get(relPath),
+      );
+      const currentFile = typeof read === "string" ? null : read;
+      const currentKind = typeof read !== "string" ? "file" : read === "skip" || read === "symlink" ? "unsafe" : read;
+      if (currentFile) remaining -= currentFile.bytes.length;
+      if (currentKind === "too-large") scanIncomplete = true;
 
       if (currentKind === "missing" && !pre) continue;
       if (
@@ -377,7 +337,12 @@ export async function previewRestore(options: PreviewRestoreOptions): Promise<Pr
           confidence: "unsafe",
           preselected: false,
           selectable: false,
-          reason: unsafeReason,
+          reason:
+            currentKind === "too-large"
+              ? "Current file exceeds size limit"
+              : read === "symlink"
+                ? "Target is a symlink"
+                : "Unsafe target or ancestor directory",
           added: null,
           removed: null,
           isBinary: false,

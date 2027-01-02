@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { withCheckpointParent } from "./checkpoint-fs.js";
 import type { ExpectedDiskState, RestorePreviewFile } from "./checkpoint-restore.js";
 
 function verifyTarget(target: string, expected: ExpectedDiskState, maxBytes: number) {
@@ -41,34 +42,8 @@ export async function writeCheckpointFile(
   refresh: (temporaryPath: string) => Promise<void>,
 ) {
   if (process.platform !== "linux") throw new Error("Directory-bound restore is unavailable on this platform");
-  const flags = fs.constants.O_DIRECTORY | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW;
-  const fds: number[] = [];
-  const bind = (dir: string) => {
-    const fd = fs.openSync(dir, flags);
-    fds.push(fd);
-    return `/proc/self/fd/${fd}`;
-  };
-  try {
-    let parent = bind("/");
-    for (const part of root.split("/").filter(Boolean)) parent = bind(path.join(parent, part));
-    let canonical = root;
-    function validateParent() {
-      authorize();
-      if (fs.realpathSync.native(parent) !== canonical) throw new Error("Checkout directory changed");
-      if (canonical !== root && fs.lstatSync(path.join(parent, ".git"), { throwIfNoEntry: false }))
-        throw new Error("Nested repository");
-    }
-    for (const part of item.path.split("/").slice(0, -1)) {
-      const child = path.join(parent, part);
-      if (item.effect === "recreate" && !fs.lstatSync(child, { throwIfNoEntry: false })) {
-        validateParent();
-        fs.mkdirSync(child, { mode: 0o755 });
-      }
-      parent = bind(child);
-      canonical = path.join(canonical, part);
-      validateParent();
-    }
-    const target = path.join(parent, path.basename(item.path));
+  await withCheckpointParent(root, item.path, item.effect === "recreate", authorize, async (target, validateParent) => {
+    const parent = path.dirname(target);
     function validateTarget() {
       validateParent();
       verifyTarget(target, item.expectedCurrent!, maxBytes);
@@ -106,7 +81,5 @@ export async function writeCheckpointFile(
       await handle.close();
       if (!renamed) await fs.promises.rm(temp, { force: true });
     }
-  } finally {
-    for (const fd of fds.reverse()) fs.closeSync(fd);
-  }
+  });
 }

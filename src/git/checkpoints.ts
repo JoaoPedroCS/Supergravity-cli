@@ -19,7 +19,7 @@ import {
   isSafeRelativeCheckpointPath,
   normalizeRootKey,
   parseCheckpointRecord,
-  readSafeRegularFile,
+  readWorkspaceFile,
   readWorkspaceIndex,
   sanitizePromptSnippet,
   scrubDiscoveryGitEnv,
@@ -48,7 +48,7 @@ export {
   hashWorkspaceRoot,
   isSafeRelativeCheckpointPath,
   normalizeRootKey,
-  readSafeRegularFile,
+  readWorkspaceFile,
   sanitizePromptSnippet,
   scrubDiscoveryGitEnv,
   scrubGitEnv,
@@ -295,7 +295,6 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       }
 
       const omitted = enumerated.data.omitted;
-      const ancestorCache = new Map<string, AncestorStatus>();
       const stagedFiles: Array<{
         relPath: string;
         mode: CheckpointFileMode;
@@ -308,16 +307,13 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       for (const relPath of enumerated.data.paths) {
         guard();
 
-        if ((await checkAncestorsStatus(worktreeRoot, relPath, ancestorCache)) !== "clean") {
-          omitted.add(relPath);
-          continue;
-        }
-        const readResult = await readSafeRegularFile(
-          path.join(worktreeRoot, ...relPath.split("/")),
+        const readResult = await readWorkspaceFile(
+          worktreeRoot,
+          relPath,
           limits.maxFileBytes,
           enumerated.data.stageModes.get(relPath),
         );
-        if (readResult === "skip") {
+        if (readResult === "skip" || readResult === "symlink" || readResult === "missing") {
           omitted.add(relPath);
           continue;
         }
@@ -502,7 +498,6 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     if (!active()) return;
     const omitted = new Set(record.omitted);
     const postFiles: Record<string, CheckpointPostTurnFile> = Object.create(null);
-    const cache = new Map<string, AncestorStatus>();
     let changedCount = 0;
     let bytesLeft = limits.maxTotalBytes;
     let incomplete = !candidates || candidates.truncated || stopReason !== "end_turn" || attribution.toolPathTruncated;
@@ -515,23 +510,19 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
       if (isOmitted(rel, omitted)) continue;
       const pre = record.files[rel];
       const diff = attribution.writes.get(rel);
-      const status = await checkAncestorsStatus(workspaceRoot, rel, cache);
-      if (status === "unsafe") continue;
-      const target = path.join(workspaceRoot, rel);
-      const current =
-        status === "missing"
-          ? "skip"
-          : await readSafeRegularFile(
-              target,
-              Math.min(limits.maxFileBytes, bytesLeft),
-              candidates?.stageModes.get(rel),
-            );
+      const current = await readWorkspaceFile(
+        workspaceRoot,
+        rel,
+        Math.min(limits.maxFileBytes, bytesLeft),
+        candidates?.stageModes.get(rel),
+      );
+      if (current === "skip" || current === "symlink") continue;
       if (current === "too-large") {
         incomplete = true;
         continue;
       }
-      if (current === "skip") {
-        if (pre && !fs.lstatSync(target, { throwIfNoEntry: false })) {
+      if (current === "missing") {
+        if (pre) {
           postFiles[rel] = { path: rel, existed: false, source: "workspace_scan" };
           changedCount++;
         }

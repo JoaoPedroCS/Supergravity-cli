@@ -202,20 +202,97 @@ export async function checkAncestorsStatus(
   return "clean";
 }
 
+class UnsafeCheckpointDirectory extends Error {}
+
+export async function withCheckpointParent<T>(
+  root: string,
+  relative: string,
+  recreate: boolean,
+  authorize: (() => void) | undefined,
+  run: (target: string, validateParent: () => void) => Promise<T>,
+): Promise<T> {
+  const fds: number[] = [];
+  const bind = (dir: string) => {
+    if (process.platform !== "linux") {
+      const st = fs.lstatSync(dir);
+      if (!st.isDirectory() || st.isSymbolicLink()) throw new UnsafeCheckpointDirectory("Unsafe checkpoint directory");
+      return dir;
+    }
+    const fd = fs.openSync(dir, fs.constants.O_DIRECTORY | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    fds.push(fd);
+    return `/proc/self/fd/${fd}`;
+  };
+  try {
+    let parent = bind(path.parse(root).root);
+    for (const part of root.slice(path.parse(root).root.length).split(path.sep).filter(Boolean))
+      parent = bind(path.join(parent, part));
+    let canonical = root;
+    function validateParent() {
+      authorize?.();
+      if (normalizeRootKey(fs.realpathSync.native(parent)) !== normalizeRootKey(canonical))
+        throw new UnsafeCheckpointDirectory("Checkout directory changed");
+      if (canonical !== root && fs.lstatSync(path.join(parent, ".git"), { throwIfNoEntry: false }))
+        throw new UnsafeCheckpointDirectory("Nested repository");
+    }
+    validateParent();
+    for (const part of relative.split("/").slice(0, -1)) {
+      const child = path.join(parent, part);
+      if (recreate && !fs.lstatSync(child, { throwIfNoEntry: false })) {
+        validateParent();
+        fs.mkdirSync(child, { mode: 0o755 });
+      }
+      parent = bind(child);
+      canonical = path.join(canonical, part);
+      validateParent();
+    }
+    return await run(path.join(parent, path.basename(relative)), validateParent);
+  } finally {
+    for (const fd of fds.reverse()) fs.closeSync(fd);
+  }
+}
+
+export async function readWorkspaceFile(
+  root: string,
+  relative: string,
+  maxFileBytes: number,
+  indexMode?: CheckpointFileMode,
+) {
+  try {
+    return await withCheckpointParent(root, relative, false, undefined, async (target, validateParent) => {
+      const file = await readSafeRegularFile(target, maxFileBytes, indexMode, validateParent);
+      validateParent();
+      return file;
+    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return "missing" as const;
+    if (error instanceof UnsafeCheckpointDirectory || code === "ENOTDIR" || code === "ELOOP") return "skip" as const;
+    throw error;
+  }
+}
+
 export async function readSafeRegularFile(
   fullPath: string,
   maxFileBytes: number,
   indexMode?: CheckpointFileMode,
-): Promise<{ bytes: Buffer; mode: CheckpointFileMode; permissions: number; sha256: string } | "skip" | "too-large"> {
+  validateParent?: () => void,
+): Promise<
+  | { bytes: Buffer; mode: CheckpointFileMode; permissions: number; sha256: string }
+  | "skip"
+  | "symlink"
+  | "missing"
+  | "too-large"
+> {
   let lstat: fs.Stats;
   try {
     lstat = await fs.promises.lstat(fullPath);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return "skip";
+    if (code === "ENOENT") return "missing";
     throw error;
   }
-  if (!lstat.isFile() || lstat.isSymbolicLink()) return "skip";
+  if (lstat.isSymbolicLink()) return "symlink";
+  if (!lstat.isFile()) return "skip";
   if (lstat.size > maxFileBytes) return "too-large";
 
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
@@ -230,6 +307,7 @@ export async function readSafeRegularFile(
 
   try {
     const fstat = await handle.stat();
+    validateParent?.();
     if (!fstat.isFile() || fstat.dev !== lstat.dev || fstat.ino !== lstat.ino) return "skip";
     if (fstat.size > maxFileBytes) return "too-large";
     const buf = Buffer.allocUnsafe(fstat.size + 1);

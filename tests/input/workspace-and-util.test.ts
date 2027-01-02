@@ -2970,6 +2970,37 @@ describe("file checkpoints shadow-Git store", () => {
     view.dispose();
   });
 
+  it.runIf(process.platform === "linux")(
+    "never captures external bytes after a validated ancestor is swapped",
+    async () => {
+      const { cwd, service, create } = checkpointFixture();
+      const external = makeTempDir("sgy-outside-");
+      writeFile(cwd, "dir/a", "first");
+      writeFile(cwd, "dir/b", "second");
+      writeFile(external, "b", "external");
+      const open = fs.promises.open;
+      let swapped = false;
+      const spy = vi.spyOn(fs.promises, "open").mockImplementation(async (name, ...args) => {
+        const file = await open(name, ...args);
+        if (!swapped && path.basename(String(name)) === "a") {
+          swapped = true;
+          fs.renameSync(path.join(cwd, "dir"), path.join(cwd, "original"));
+          fs.symlinkSync(external, path.join(cwd, "dir"));
+        }
+        return file;
+      });
+      try {
+        const handle = await create();
+        expect(swapped).toBe(true);
+        const record = await service.loadCheckpoint(handle.workspaceHash, handle.checkpointId);
+        expect(record?.omitted).toContain("dir/b");
+        expect(record?.files["dir/b"]).toBeUndefined();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
   it("never turns malformed summaries into eviction paths or trusts a manifest missing a pinned blob", async () => {
     const { cwd, service, options, create } = checkpointFixture({ maxCheckpoints: 1 });
     writeFile(cwd, "keep", "old");
