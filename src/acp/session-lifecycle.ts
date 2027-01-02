@@ -339,7 +339,7 @@ export async function sendPromptLifecycle(args: {
     throw new Error(IMAGES_UNSUPPORTED_MESSAGE);
   }
 
-  const captureAbort = new AbortController();
+  const checkpointAbort = new AbortController();
   let resolveClosed!: () => void;
   const closedByCloseSession = new Promise<void>((resolve) => {
     resolveClosed = resolve;
@@ -353,11 +353,11 @@ export async function sendPromptLifecycle(args: {
   const turnToken: ActiveTurnEntry = {
     closed: false,
     finishOnClose: () => {
-      captureAbort.abort();
+      checkpointAbort.abort();
       resolveClosed();
     },
     onCancel: () => {
-      captureAbort.abort();
+      checkpointAbort.abort();
       resolveCancelled();
     },
     released: new Promise<void>((resolve) => {
@@ -408,6 +408,7 @@ export async function sendPromptLifecycle(args: {
     const evidencePromise = checkpointService
       .recordPostTurnEvidence({
         handle: captureHandle,
+        signal: checkpointAbort.signal,
         cwd: sessionCwd,
         toolCalls,
         ...(stopReason ? { stopReason } : {}),
@@ -442,7 +443,7 @@ export async function sendPromptLifecycle(args: {
             turnId,
             cwd: sessionCwd,
             promptText: attachments.displayText ?? text,
-            signal: captureAbort.signal,
+            signal: checkpointAbort.signal,
           })
           .catch((error: unknown) => ({
             kind: "failed" as const,
@@ -650,6 +651,7 @@ export function collectInFlightSessionIds(
 }
 
 export async function closeSessionLifecycle(args: {
+  closeChildren: () => Promise<void>;
   sessionId: SessionId;
   store: SessionStore;
   activeTurns: Map<SessionId, ActiveTurnEntry>;
@@ -668,10 +670,12 @@ export async function closeSessionLifecycle(args: {
   cancelPermissions(sessionId);
   if (turnToken) {
     turnToken.closed = true;
+    turnToken.finishOnClose();
     activeTurns.delete(sessionId);
   }
 
   try {
+    await args.closeChildren();
     await waitForTransportReady();
     const conn = requireConnection();
     if (isActive) {
@@ -679,7 +683,6 @@ export async function closeSessionLifecycle(args: {
     }
     await conn.agent.request(methods.agent.session.close, { sessionId });
   } finally {
-    turnToken?.finishOnClose();
     const afterClose = store.getSession(sessionId);
     if (afterClose && IN_FLIGHT_STATUSES.has(afterClose.status)) {
       store.completeTurn(sessionId, "cancelled");

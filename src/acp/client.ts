@@ -608,8 +608,8 @@ export class AcpClient {
   async closeSession(sessionId: SessionId): Promise<void> {
     this.closedSessions.add(sessionId);
     this.orchestrator.unbindSession(sessionId);
-    await this.orchestrator.closeChildrenOf(sessionId);
     return closeSessionLifecycle({
+      closeChildren: () => this.orchestrator.closeChildrenOf(sessionId),
       sessionId,
       store: this.store,
       activeTurns: this.activeTurns,

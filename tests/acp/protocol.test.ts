@@ -14338,6 +14338,56 @@ describe("AcpClient pre-turn file checkpoints", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it.each(["capture", "evidence"])("aborts held %s before session/close replies", async (stage) => {
+    const repo = makeRepo();
+    const svc = createCheckpointService({ isEnabled: () => true, stateDir: mkTmp("sgy-cp-close-") });
+    const held = Promise.withResolvers<() => Promise<void>>();
+    const closing = Promise.withResolvers<() => void>();
+    const { server, client } = await createConnectedClient(
+      {
+        onSessionClose(msg, child) {
+          closing.resolve(() => child.respond(msg.id!, {}));
+        },
+        onSessionPrompt(msg, child) {
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        checkpointService: {
+          ...svc,
+          captureBeforeTurn: (params) => {
+            if (stage !== "capture") return svc.captureBeforeTurn(params);
+            const pending = Promise.withResolvers<CheckpointCaptureOutcome>();
+            held.resolve(async () => pending.resolve(await svc.captureBeforeTurn(params)));
+            return pending.promise;
+          },
+          recordPostTurnEvidence: (params) =>
+            new Promise<void>((resolve) => {
+              held.resolve(async () => resolve(await svc.recordPostTurnEvidence(params)));
+            }),
+        },
+      },
+    );
+    await client.start();
+    try {
+      const id = await client.createSession(absPath(repo));
+      const prompt = client.sendPrompt(id, "close");
+      const release = await held.promise;
+      const close = client.closeSession(id);
+      const reply = await closing.promise;
+      await release();
+      reply();
+      await Promise.all([close, prompt]);
+      const list = await svc.listCheckpoints(repo);
+      expect(server.prompts).toHaveLength(stage === "capture" ? 0 : 1);
+      expect(list).toHaveLength(stage === "capture" ? 0 : 1);
+      if (list[0]) expect((await svc.loadCheckpoint(list[0].workspaceHash, list[0].id))?.postTurn).toBeUndefined();
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("captures before session/prompt, skips internalKeepalive, honors mid-session toggle, and warns non-blockingly on non-Git or failure", async () => {
     const repo = makeRepo();
     const nonGit = mkTmp("sgy-acp-cp-nongit-");
